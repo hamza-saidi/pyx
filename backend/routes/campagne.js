@@ -1,0 +1,48 @@
+const express = require('express');
+const router = express.Router();
+const campagneController = require('../controllers/campagneController');
+const { authenticateToken } = require('../middleware/auth');
+
+// Toutes les routes nécessitent une authentification
+router.use(authenticateToken);
+
+// Récupérer toutes les campagnes (avec pagination et filtres)
+router.get('/', campagneController.getAll);
+
+// Récupérer une campagne par ID
+router.get('/:id', campagneController.getOne);
+
+// Créer une nouvelle campagne
+router.post('/', campagneController.create);
+
+// Mettre à jour une campagne
+router.put('/:id', campagneController.update);
+
+// Supprimer une campagne (soft delete)
+router.delete('/:id', campagneController.remove);
+
+// Programmer l'envoi d'une campagne
+router.post('/:id/programmer', campagneController.programmer);
+
+// Annuler une campagne programmée
+router.post('/:id/annuler', campagneController.annuler);
+
+// Envoyer une campagne immédiatement
+router.post('/:id/envoyer', campagneController.envoyer);
+
+// Envoyer un email de test
+router.post('/:id/test', campagneController.envoyerTest);
+
+// Calculer le nombre de destinataires
+router.post('/calculer-destinataires', campagneController.calculerDestinataires);
+
+// Récupérer les statistiques d'une campagne
+router.get('/:id/statistiques', campagneController.getStatistiques);
+
+// Dupliquer une campagne
+router.post('/:id/dupliquer', campagneController.dupliquer);
+
+// Obtenir les performances par période
+router.get('/:id/performances', campagneController.getPerformancesParPeriode);
+
+module.exports = router;

@@ -10,6 +10,15 @@ export const fetchTemplates = createAsyncThunk('templates/fetchAll', async (_, t
   }
 });
 
+export const suggestTemplate = createAsyncThunk('templates/suggest', async (params, thunkAPI) => {
+  try {
+    const res = await axios.post('/templates/suggest', params || {});
+    return res.data;
+  } catch (err) {
+    return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur suggestion modèle');
+  }
+});
+
 export const addTemplate = createAsyncThunk('templates/add', async (data, thunkAPI) => {
   try {
     const res = await axios.post('/templates', data);
@@ -43,6 +52,7 @@ const templatesSlice = createSlice({
     items: [],
     loading: false,
     error: null,
+    suggestion: null,
   },
   reducers: {},
   extraReducers: (builder) => {
@@ -68,6 +78,12 @@ const templatesSlice = createSlice({
       })
       .addCase(deleteTemplate.fulfilled, (state, action) => {
         state.items = state.items.filter((t) => t.id !== action.payload);
+      })
+      .addCase(suggestTemplate.pending, (state) => {
+        state.suggestion = null;
+      })
+      .addCase(suggestTemplate.fulfilled, (state, action) => {
+        state.suggestion = action.payload;
       });
   },
 });

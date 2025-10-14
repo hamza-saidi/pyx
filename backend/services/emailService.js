@@ -1,27 +1,50 @@
 const nodemailer = require('nodemailer');
-const { CampagneEmail, Contact, EnvoiEmail, StatistiqueCampagne } = require('../models');
+const fetch = (...args) => import('node-fetch').then(module => module.default(...args));
+const { ClientSecretCredential } = require('@azure/identity');
+const { Client } = require('@microsoft/microsoft-graph-client');
+const { CampagneEmail, Contact, EnvoiEmail, StatistiqueCampagne, sequelize } = require('../models');
 const { Op } = require('sequelize');
 const emailConfig = require('../config/email');
 
 class EmailService {
   constructor() {
     this.transporter = null;
+    this.graphClient = null;
     this.initTransporter();
   }
 
   async initTransporter() {
     try {
-      if ((process.env.NODE_ENV || 'development') === 'development') {
-        // Mode développement : utiliser MailHog ou configuration locale
-        this.transporter = nodemailer.createTransport(emailConfig.development);
-        console.log('Mode développement: emails seront capturés localement');
+      const provider = emailConfig.provider || 'smtp';
+      const nodeEnv = (process.env.NODE_ENV || 'development');
+
+      if (provider === 'graph') {
+        const { tenantId, clientId, clientSecret } = emailConfig.graph || {};
+        if (!tenantId || !clientId || !clientSecret) {
+          throw new Error('Configuration Graph incomplète: GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_SECRET requis');
+        }
+
+        const credential = new ClientSecretCredential(tenantId, clientId, clientSecret);
+        this.graphClient = Client.initWithMiddleware({
+          authProvider: {
+            getAccessToken: async () => {
+              const token = await credential.getToken('https://graph.microsoft.com/.default');
+              return token.token;
+            }
+          }
+        });
+        console.log(`Service email initialisé via Microsoft Graph (${nodeEnv})`);
       } else {
-        // Mode production : utiliser la configuration SMTP
-        this.transporter = nodemailer.createTransport(emailConfig.smtp);
-        
-        // Vérifier la connexion
-        await this.transporter.verify();
-        console.log('Service email initialisé avec succès');
+        const hasSmtpCreds = !!(process.env.SMTP_USER || (emailConfig.smtp && emailConfig.smtp.auth && emailConfig.smtp.auth.user));
+        if (hasSmtpCreds) {
+          this.transporter = nodemailer.createTransport(emailConfig.smtp);
+          await this.transporter.verify();
+          console.log(`Service email initialisé via SMTP (${nodeEnv})`);
+        } else {
+          // Fallback développement: MailHog/serveur local
+          this.transporter = nodemailer.createTransport(emailConfig.development);
+          console.log('Mode développement: emails capturés localement (MailHog)');
+        }
       }
     } catch (error) {
       console.error('Erreur lors de l\'initialisation du service email:', error);
@@ -98,6 +121,9 @@ class EmailService {
       // Mettre à jour ou créer les statistiques
       await this.mettreAJourStatistiques(campagne, nbEnvoyes, nbErreurs);
 
+      // Mettre à jour les statistiques en temps réel
+      await this.mettreAJourStatistiquesTempsReel(campagne.id);
+
       return {
         success: true,
         nbEnvoyes,
@@ -125,6 +151,9 @@ class EmailService {
   async envoyerEmailAvecRetry(campagne, envoi, retryCount = 0) {
     try {
       const result = await this.envoyerEmail(campagne, envoi);
+      try {
+        console.log(`[MAIL][OK] campagne=${campagne.id} envoi=${envoi.id} to=${envoi.email_destinataire} provider=${emailConfig.provider || 'smtp'} result=${result?.messageId || result?.success || 'ok'}`);
+      } catch {}
       await envoi.update({ 
         statut: 'envoyé', 
         date_envoi: new Date() 
@@ -141,6 +170,9 @@ class EmailService {
           statut: 'erreur', 
           message_erreur: error.message 
         });
+        try {
+          console.error(`[MAIL][ERR] campagne=${campagne.id} envoi=${envoi.id} to=${envoi.email_destinataire} provider=${emailConfig.provider || 'smtp'} error=${error.message}`);
+        } catch {}
         throw error;
       }
     }
@@ -148,6 +180,38 @@ class EmailService {
 
   async getDestinataires(campagne) {
     let contacts = [];
+
+    // Prendre en compte les paramètres d'audience stockés en base
+    const audience = campagne.parametres?.audience;
+    const audienceCategoryId = campagne.parametres?.category_id || campagne.parametres?.category_id_fallback;
+    const audienceDistributionId = campagne.parametres?.distribution_id || campagne.parametres?.distribution_id_fallback;
+    const audienceWhere = campagne.parametres?.where;
+
+    let baseWhere = { actif: true };
+    if (audience === 'all') {
+      return await Contact.findAll({ where: baseWhere });
+    }
+    if (audience === 'category' && audienceCategoryId) {
+      return await Contact.findAll({ where: { ...baseWhere, category_id: audienceCategoryId } });
+    }
+    if (audience === 'distribution' && audienceDistributionId) {
+      return await Contact.findAll({ where: { ...baseWhere, distribution_id: audienceDistributionId } });
+    }
+    if (audience === 'custom' && audienceWhere && typeof audienceWhere === 'object') {
+      baseWhere = { ...baseWhere, ...audienceWhere };
+    }
+
+    // Normaliser les paramètres potentiellement sérialisés
+    const contactsIds = Array.isArray(campagne.contacts_ids)
+      ? campagne.contacts_ids
+      : (typeof campagne.contacts_ids === 'string'
+          ? (() => { try { return JSON.parse(campagne.contacts_ids) || []; } catch { return []; } })()
+          : []);
+    const tagsIds = Array.isArray(campagne.tags_ids)
+      ? campagne.tags_ids
+      : (typeof campagne.tags_ids === 'string'
+          ? (() => { try { return JSON.parse(campagne.tags_ids) || []; } catch { return []; } })()
+          : []);
 
     // Récupérer les contacts du segment
     if (campagne.segment_id) {
@@ -158,7 +222,7 @@ class EmailService {
           criteres = JSON.parse(criteres);
         }
         
-        let whereClause = { actif: true };
+        let whereClause = { ...baseWhere };
         
         // Appliquer les critères du segment
         Object.keys(criteres).forEach(key => {
@@ -181,10 +245,10 @@ class EmailService {
     }
 
     // Ajouter les contacts spécifiques
-    if (campagne.contacts_ids && campagne.contacts_ids.length > 0) {
+    if (contactsIds && contactsIds.length > 0) {
       const contactsSpecifiques = await Contact.findAll({
         where: { 
-          id: { [Op.in]: campagne.contacts_ids },
+          id: { [Op.in]: contactsIds },
           actif: true 
         }
       });
@@ -192,14 +256,15 @@ class EmailService {
     }
 
     // Filtrer par tags si spécifiés
-    if (campagne.tags_ids && campagne.tags_ids.length > 0) {
+    if (tagsIds && tagsIds.length > 0) {
       const contactsWithTags = await Contact.findAll({
         include: [{
           model: require('../models').Tag,
-          where: { id: { [Op.in]: campagne.tags_ids } },
+          as: 'tags',
+          where: { id: { [Op.in]: tagsIds } },
           through: { attributes: [] }
         }],
-        where: { actif: true }
+        where: baseWhere
       });
       
       if (contacts.length > 0) {
@@ -209,6 +274,9 @@ class EmailService {
       } else {
         contacts = contactsWithTags;
       }
+    } else if (contacts.length === 0 && !segmentId && audience === 'all') {
+      // Fallback: audience custom/simple without segment or tags
+      contacts = await Contact.findAll({ where: baseWhere });
     }
 
     // Appliquer la limite d'envois
@@ -221,29 +289,43 @@ class EmailService {
 
   async creerEnvois(campagne, destinataires) {
     const envois = [];
-
-    for (const contact of destinataires) {
-      const envoi = await EnvoiEmail.create({
+    const batchSize = 500; // bulk insert for performance
+    for (let i = 0; i < destinataires.length; i += batchSize) {
+      const batch = destinataires.slice(i, i + batchSize);
+      const rows = batch.map(contact => ({
         campagne_id: campagne.id,
         contact_id: contact.id,
         email_destinataire: contact.email,
         statut: 'en_attente',
         token_tracking: this.genererTokenTracking(),
         actif: true
-      });
-      envois.push(envoi);
+      }));
+      const created = await EnvoiEmail.bulkCreate(rows);
+      envois.push(...created);
     }
-
     return envois;
   }
 
   async envoyerEmail(campagne, envoi) {
+    // Personnaliser le contenu avec tracking
+    let htmlContent = await this.personnaliserContenu(campagne.contenu_html, envoi, campagne);
+    
+    // Ajouter le pixel de tracking pour les ouvertures
+    htmlContent = this.ajouterPixelTracking(htmlContent, envoi.token_tracking);
+    
+    // Ajouter le tracking des clics (+ UTM)
+    htmlContent = this.ajouterTrackingClics(htmlContent, envoi.token_tracking, campagne);
+
+    if ((emailConfig.provider || 'smtp') === 'graph') {
+      return this.envoyerEmailViaGraph(campagne, envoi, htmlContent);
+    }
+
     const mailOptions = {
       from: emailConfig.from,
       to: envoi.email_destinataire,
       subject: campagne.sujet,
-      html: this.personnaliserContenu(campagne.contenu_html, envoi),
-      text: campagne.contenu_texte || this.htmlToText(campagne.contenu_html),
+      html: htmlContent,
+      text: campagne.contenu_texte || this.htmlToText(htmlContent),
       headers: {
         ...emailConfig.headers,
         'X-Campaign-ID': campagne.id,
@@ -252,16 +334,124 @@ class EmailService {
       }
     };
 
-    return this.transporter.sendMail(mailOptions);
+    const info = await this.transporter.sendMail(mailOptions);
+    try {
+      console.log(`[SMTP] messageId=${info?.messageId} to=${envoi.email_destinataire} campagne=${campagne.id}`);
+    } catch {}
+    return info;
   }
 
-  personnaliserContenu(contenu, envoi) {
-    // Remplacer les variables de personnalisation
-    return contenu
-      .replace(/\{\{email\}\}/g, envoi.email_destinataire)
-      .replace(/\{\{tracking_token\}\}/g, envoi.token_tracking)
-      .replace(/\{\{unsubscribe_link\}\}/g, `${emailConfig.templates.unsubscribeUrl}?token=${envoi.token_tracking}`)
-      .replace(/\{\{tracking_pixel\}\}/g, `<img src="${emailConfig.templates.trackingPixelUrl}?token=${envoi.token_tracking}" width="1" height="1" style="display:none;" />`);
+  async envoyerEmailViaGraph(campagne, envoi, htmlContent) {
+    if (!this.graphClient) {
+      throw new Error('Client Graph non initialisé');
+    }
+
+    const fromEmail = emailConfig.graph?.senderEmail || emailConfig.from;
+    const message = {
+      message: {
+        subject: campagne.sujet,
+        body: {
+          contentType: 'HTML',
+          content: htmlContent
+        },
+        from: {
+          emailAddress: { address: fromEmail }
+        },
+        toRecipients: [
+          { emailAddress: { address: envoi.email_destinataire } }
+        ],
+        internetMessageHeaders: [
+          { name: 'X-Campaign-ID', value: String(campagne.id) },
+          { name: 'X-Contact-ID', value: String(envoi.contact_id) },
+          { name: 'X-Tracking-Token', value: envoi.token_tracking },
+          ...Object.entries(emailConfig.headers || {}).map(([name, value]) => ({ name, value }))
+        ]
+      },
+      saveToSentItems: emailConfig.graph?.saveToSentItems !== false
+    };
+
+    // With application permissions, /me is NOT allowed. Always target a specific mailbox.
+    const senderUserId = emailConfig.graph?.senderUserId;
+    const senderUserPrincipal = emailConfig.graph?.senderEmail || emailConfig.from;
+    const userPath = senderUserId
+      ? `users/${senderUserId}`
+      : (senderUserPrincipal ? `users/${senderUserPrincipal}` : null);
+    if (!userPath) {
+      throw new Error('Configuration Graph incomplète: définir graph.senderEmail ou graph.senderUserId');
+    }
+    try {
+      const resp = await this.graphClient.api(`/${userPath}/sendMail`).post(message);
+      try {
+        console.log(`[GRAPH] sendMail to=${envoi.email_destinataire} from=${fromEmail} campagne=${campagne.id} resp=${JSON.stringify(resp)}`);
+      } catch {}
+      return { success: true };
+    } catch (error) {
+      // Extraire le message d'erreur Graph détaillé si disponible
+      let details = error?.message || 'Unknown Graph error';
+      if (error?.code) details += ` code=${error.code}`;
+      if (error?.statusCode) details += ` status=${error.statusCode}`;
+      if (error?.body) {
+        try {
+          const parsed = typeof error.body === 'string' ? JSON.parse(error.body) : error.body;
+          const msg = parsed?.error?.message || parsed?.message;
+          if (msg) details += ` bodyMessage=${msg}`;
+        } catch {}
+      }
+      console.error(`[GRAPH][ERR] sendMail to=${envoi.email_destinataire} campagne=${campagne.id} -> ${details}`);
+      throw new Error(details);
+    }
+  }
+
+  async personnaliserContenu(contenu, envoi, campagne) {
+    try {
+      let html = contenu || '';
+      let prenom = '';
+      let nom = '';
+      try {
+        if (envoi.contact_id) {
+          const { Contact } = require('../models');
+          const contact = await Contact.findByPk(envoi.contact_id);
+          if (contact) { prenom = contact.prenom || ''; nom = contact.nom || ''; }
+        }
+      } catch {}
+      const fullname = [prenom, nom].filter(Boolean).join(' ').trim() || envoi.email_destinataire || '';
+      const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000');
+      const viewInBrowser = `${baseUrl}/view-email?token=${encodeURIComponent(envoi.token_tracking)}&campaign=${encodeURIComponent(campagne?.id || '')}`;
+      const preferencesLink = `${baseUrl}/preferences?email=${encodeURIComponent(envoi.email_destinataire)}`;
+      html = html
+        .replace(/\{\{prenom\}\}/g, prenom)
+        .replace(/\{\{nom\}\}/g, nom)
+        .replace(/\{\{fullname\}\}/g, fullname)
+        .replace(/\{\{email\}\}/g, envoi.email_destinataire)
+        .replace(/\{\{tracking_token\}\}/g, envoi.token_tracking)
+        .replace(/\{\{unsubscribe_link\}\}/g, `${emailConfig.templates.unsubscribeUrl}?token=${envoi.token_tracking}`)
+        .replace(/\{\{tracking_pixel\}\}/g, `<img src="${emailConfig.templates.trackingPixelUrl}?token=${envoi.token_tracking}" width="1" height="1" style="display:none;" />`)
+        .replace(/\{\{view_in_browser_link\}\}/g, viewInBrowser)
+        .replace(/\{\{preferences_link\}\}/g, preferencesLink);
+
+      // Injecter un footer standard si pas de lien de désabonnement détecté
+      const hasUnsub = /unsubscribe_link|se désabonner|se desabonner|unsubscrib/i.test(html);
+      if (!hasUnsub) {
+        const footer = `
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px">
+            <tr><td align="center">
+              <p style="font-size:12px;color:#666;margin:0 0 6px">Voir dans le navigateur: <a href="${viewInBrowser}" style="color:#1976d2">ouvrir</a></p>
+              <p style="font-size:12px;color:#666;margin:0 0 6px">Gérer vos préférences: <a href="${preferencesLink}" style="color:#1976d2">préférences</a></p>
+              <p style="font-size:12px;color:#666;margin:0">Se désabonner: <a href="${emailConfig.templates.unsubscribeUrl}?token=${envoi.token_tracking}" style="color:#1976d2">cliquez ici</a></p>
+            </td></tr>
+          </table>
+        `.trim();
+        if (html.includes('</body>')) {
+          html = html.replace('</body>', `${footer}</body>`);
+        } else {
+          html += footer;
+        }
+      }
+
+      return html;
+    } catch {
+      return contenu || '';
+    }
   }
 
   htmlToText(html) {
@@ -280,6 +470,48 @@ class EmailService {
     return Math.random().toString(36).substring(2) + Date.now().toString(36);
   }
 
+  // Ajouter un pixel de tracking pour les ouvertures
+  ajouterPixelTracking(htmlContent, tokenTracking) {
+    const trackingPixel = `<img src="${process.env.BASE_URL || 'http://localhost:5000'}/api/tracking/open/${tokenTracking}" width="1" height="1" style="display:none;" />`;
+    
+    // Insérer le pixel avant la fermeture du body
+    if (htmlContent.includes('</body>')) {
+      return htmlContent.replace('</body>', `${trackingPixel}</body>`);
+    } else {
+      return htmlContent + trackingPixel;
+    }
+  }
+
+  // Ajouter le tracking des clics aux liens
+  ajouterTrackingClics(htmlContent, tokenTracking, campagne) {
+    // Regex pour trouver tous les liens href
+    const linkRegex = /<a\s+([^>]*?)href=["']([^"']+)["']([^>]*?)>/gi;
+    
+    return htmlContent.replace(linkRegex, (match, beforeHref, url, afterHref) => {
+      const lower = (url || '').toLowerCase();
+      // Ne pas tracker certains liens
+      if (lower.startsWith('mailto:') || lower.startsWith('tel:') || lower.includes('unsubscribe') || lower.includes('desabonnement') || lower.startsWith('#')) {
+        return match;
+      }
+      // UTM params
+      try {
+        const original = new URL(url, 'https://dummy.base');
+        const isHttp = original.protocol === 'http:' || original.protocol === 'https:';
+        if (isHttp) {
+          if (!original.searchParams.has('utm_source')) original.searchParams.set('utm_source', 'newsletter');
+          if (!original.searchParams.has('utm_medium')) original.searchParams.set('utm_medium', 'email');
+          if (!original.searchParams.has('utm_campaign') && campagne?.id) original.searchParams.set('utm_campaign', String(campagne.id));
+          url = original.href.replace('https://dummy.base', '');
+        }
+      } catch {}
+      
+      // Créer l'URL de tracking
+      const trackingUrl = `${process.env.BASE_URL || 'http://localhost:5000'}/api/tracking/click/${tokenTracking}?url=${encodeURIComponent(url)}`;
+      
+      return `<a ${beforeHref}href="${trackingUrl}"${afterHref}>`;
+    });
+  }
+
   async mettreAJourStatistiques(campagne, nbEnvoyes, nbErreurs) {
     try {
       const [statistiques, created] = await StatistiqueCampagne.findOrCreate({
@@ -289,9 +521,7 @@ class EmailService {
           nb_envoyes: 0,
           nb_ouverts: 0,
           nb_clics: 0,
-          nb_desabonnements: 0,
-          nb_bounces: 0,
-          nb_spam: 0
+          nb_desabonnements: 0
         }
       });
 
@@ -309,12 +539,77 @@ class EmailService {
     }
   }
 
+  // Mettre à jour les statistiques en temps réel
+  async mettreAJourStatistiquesTempsReel(campagneId) {
+    try {
+      // Compter les envois par statut
+      const stats = await EnvoiEmail.findAll({
+        where: { campagne_id: campagneId },
+        attributes: [
+          'statut',
+          [sequelize.fn('COUNT', sequelize.col('id')), 'count']
+        ],
+        group: ['statut']
+      });
+
+      // Compter les ouvertures et clics séparément
+      const ouverts = await EnvoiEmail.count({
+        where: { 
+          campagne_id: campagneId,
+          date_ouverture: { [Op.not]: null }
+        }
+      });
+
+      const clics = await EnvoiEmail.count({
+        where: { 
+          campagne_id: campagneId,
+          date_clic: { [Op.not]: null }
+        }
+      });
+
+      // Calculer les totaux
+      let totalEnvoyes = 0;
+      let totalErreurs = 0;
+
+      stats.forEach(stat => {
+        const count = parseInt(stat.dataValues.count);
+
+        if (stat.statut === 'envoyé' || stat.statut === 'livré' || stat.statut === 'ouvert' || stat.statut === 'cliqué') {
+          totalEnvoyes += count;
+        }
+        if (stat.statut === 'erreur') {
+          totalErreurs += count;
+        }
+      });
+
+      // Mettre à jour les statistiques
+      await StatistiqueCampagne.update({
+        nb_envoyes: totalEnvoyes,
+        nb_ouverts: ouverts,
+        nb_clics: clics
+      }, {
+        where: { campagne_id: campagneId }
+      });
+
+      console.log(`Statistiques mises à jour pour campagne ${campagneId}: ${totalEnvoyes} envoyés, ${ouverts} ouverts, ${clics} clics`);
+    } catch (error) {
+      console.error('Erreur lors de la mise à jour des statistiques temps réel:', error);
+    }
+  }
+
   delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   async envoyerTest(email, campagne) {
     try {
+      if ((emailConfig.provider || 'smtp') === 'graph') {
+        const htmlContent = campagne.contenu_html;
+        const dummyEnvoi = { contact_id: 0, token_tracking: 'test-token', email_destinataire: email };
+        await this.envoyerEmailViaGraph({ ...campagne, sujet: `[TEST] ${campagne.sujet}` }, dummyEnvoi, htmlContent);
+        return { success: true };
+      }
+
       const mailOptions = {
         from: emailConfig.from,
         to: email,
@@ -332,6 +627,32 @@ class EmailService {
     } catch (error) {
       throw new Error(`Erreur envoi test: ${error.message}`);
     }
+  }
+
+  // Send a simple email (subject/html) either via Graph or SMTP based on configuration
+  async sendGenericEmail(to, subject, html) {
+    const fromEmail = emailConfig.graph?.senderEmail || emailConfig.from;
+    if ((emailConfig.provider || 'smtp') === 'graph') {
+      if (!this.graphClient) throw new Error('Client Graph non initialisé');
+      const message = {
+        message: {
+          subject,
+          body: { contentType: 'HTML', content: html },
+          from: { emailAddress: { address: fromEmail } },
+          toRecipients: [ { emailAddress: { address: to } } ]
+        },
+        saveToSentItems: emailConfig.graph?.saveToSentItems !== false
+      };
+      const senderUserId = emailConfig.graph?.senderUserId;
+      const senderUserPrincipal = emailConfig.graph?.senderEmail || emailConfig.from;
+      const userPath = senderUserId ? `users/${senderUserId}` : (senderUserPrincipal ? `users/${senderUserPrincipal}` : null);
+      if (!userPath) throw new Error('Configuration Graph incomplète: définir graph.senderEmail ou graph.senderUserId');
+      await this.graphClient.api(`/${userPath}/sendMail`).post(message);
+      return { success: true };
+    }
+    if (!this.transporter) throw new Error('Transporteur SMTP non initialisé');
+    const info = await this.transporter.sendMail({ from: emailConfig.from, to, subject, html });
+    return { success: true, messageId: info?.messageId };
   }
 
   // Méthode pour vérifier la santé du service

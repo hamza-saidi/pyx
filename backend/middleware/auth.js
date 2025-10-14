@@ -9,7 +9,12 @@ function authenticateToken(req, res, next) {
   const secret = process.env.JWT_SECRET || (config && config.jwt && config.jwt.secret);
 
   jwt.verify(token, secret, (err, user) => {
-    if (err) return res.status(403).json({ message: 'Token invalide' });
+    if (err) {
+      if (err.name === 'TokenExpiredError') {
+        return res.status(401).json({ message: 'Token expiré' });
+      }
+      return res.status(401).json({ message: 'Token invalide' });
+    }
     req.user = user;
     next();
   });

@@ -2,16 +2,34 @@ const { Sequelize } = require('sequelize');
 const fs = require('fs');
 const path = require('path');
 const config = require('../config-temp');
+const dotenv = require('dotenv');
+
+// Load environment variables from .env if present
+dotenv.config();
+
+// Prefer environment variables for local/dev, fallback to config-temp
+const databaseName = process.env.DB_NAME || config.database.name;
+const databaseUser = process.env.DB_USER || config.database.user;
+const databasePassword = process.env.DB_PASSWORD || config.database.password;
+const databaseHost = process.env.DB_HOST || config.database.host;
+const databasePort = Number(process.env.DB_PORT || config.database.port || 3306);
 
 const sequelize = new Sequelize(
-  config.database.name,
-  config.database.user,
-  config.database.password,
+  databaseName,
+  databaseUser,
+  databasePassword,
   {
-    host: config.database.host,
-    port: config.database.port,
+    host: databaseHost,
+    port: databasePort,
     dialect: 'mysql',
     logging: false,
+    // Conservative pool to avoid local MySQL resets
+    pool: {
+      max: 5,
+      min: 0,
+      acquire: 30000,
+      idle: 10000,
+    },
   }
 );
 

@@ -25,6 +25,7 @@ npm run dev
 
 ---
 
+
 **Stack :**
 - Backend : Node.js, Express, Sequelize, JWT, Nodemailer
 - Frontend : React (Vite), Material UI, Redux Toolkit, GrapesJS

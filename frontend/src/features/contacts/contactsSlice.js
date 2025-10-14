@@ -1,9 +1,9 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import axios from '../../api/axios';
 
-export const fetchContacts = createAsyncThunk('contacts/fetchAll', async ({ page = 1, limit = 25 } = {}, thunkAPI) => {
+export const fetchContacts = createAsyncThunk('contacts/fetchAll', async ({ page = 1, limit = 25, search = '', categoryId = '', distributionId = '', tagIds = '', segmentIds = '' } = {}, thunkAPI) => {
   try {
-    const res = await axios.get(`/contacts`, { params: { page, limit } });
+    const res = await axios.get(`/contacts`, { params: { page, limit, search, categoryId, distributionId, tagIds, segmentIds } });
     return res.data;
   } catch (err) {
     return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur chargement contacts');
@@ -28,12 +28,14 @@ export const updateContact = createAsyncThunk('contacts/update', async ({ id, da
   }
 });
 
-export const deleteContact = createAsyncThunk('contacts/delete', async (id, thunkAPI) => {
+export const deleteContact = createAsyncThunk('contacts/delete', async ({ id, force = false }, thunkAPI) => {
   try {
-    await axios.delete(`/contacts/${id}`);
+    await axios.delete(`/contacts/${id}`, { params: { force: force ? 1 : 0 } });
     return id;
   } catch (err) {
-    return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur suppression contact');
+    const status = err.response?.status;
+    const msg = err.response?.data?.message || 'Erreur suppression contact';
+    return thunkAPI.rejectWithValue(status === 409 ? msg : msg);
   }
 });
 
@@ -112,7 +114,14 @@ const contactsSlice = createSlice({
         if (idx !== -1) state.items[idx] = action.payload;
       })
       .addCase(deleteContact.fulfilled, (state, action) => {
-        state.items = state.items.filter((c) => c.id !== action.payload);
+        const deletedIdRaw = action.payload;
+        const deletedIdNum = Number(deletedIdRaw);
+        state.items = state.items.filter((c) => {
+          const idNum = Number(c.id);
+          return !(c.id === deletedIdRaw || (!Number.isNaN(deletedIdNum) && idNum === deletedIdNum));
+        });
+        // Optionally adjust total count when we manage it locally
+        if (state.total > 0) state.total = state.total - 1;
       })
       .addCase(disableContact.fulfilled, (state, action) => {
         const idx = state.items.findIndex((c) => c.id === action.payload.id);

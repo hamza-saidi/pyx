@@ -1,16 +1,26 @@
 const { Sequelize } = require('sequelize');
 const bcrypt = require('bcrypt');
-const config = require('./config-temp');
+const dotenv = require('dotenv');
+
+dotenv.config();
+
+// Prefer .env values, fallback to config-temp defaults
+const DB_NAME = process.env.DB_NAME || 'golf_marketing';
+const DB_USER = process.env.DB_USER || 'root';
+const DB_PASSWORD = process.env.DB_PASSWORD || '';
+const DB_HOST = process.env.DB_HOST || 'localhost';
+const DB_PORT = Number(process.env.DB_PORT || 3306);
 
 async function createTestUser() {
   console.log('🔧 Création d\'un utilisateur de test...\n');
 
   try {
-    // Connexion à la base de données
-    const sequelize = new Sequelize('golf_marketing', 'root', '', {
-      host: 'localhost',
+    // Connexion à la base de données (utilise .env si présent)
+    const sequelize = new Sequelize(DB_NAME, DB_USER, DB_PASSWORD, {
+      host: DB_HOST,
+      port: DB_PORT,
       dialect: 'mysql',
-      logging: false
+      logging: false,
     });
 
     await sequelize.authenticate();

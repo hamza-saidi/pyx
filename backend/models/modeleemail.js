@@ -3,6 +3,8 @@ module.exports = (sequelize, DataTypes) => {
     id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
     nom: { type: DataTypes.STRING(100), allowNull: false },
     contenu_html: { type: DataTypes.TEXT, allowNull: false },
+    blocks_json: { type: DataTypes.JSON, allowNull: true },
+    design_json: { type: DataTypes.JSON, allowNull: true },
     date_creation: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
   }, {
     tableName: 'modele_email',

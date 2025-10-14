@@ -50,6 +50,20 @@ async function updateDatabaseStructure() {
       }
     }
 
+    // 1b. Ajouter les champs manquants à modele_email
+    console.log('\n📝 Mise à jour de la table modele_email...');
+    const templateUpdates = [
+      "ALTER TABLE modele_email ADD COLUMN IF NOT EXISTS blocks_json JSON AFTER contenu_html",
+      "ALTER TABLE modele_email ADD COLUMN IF NOT EXISTS design_json JSON AFTER blocks_json"
+    ];
+    for (const update of templateUpdates) {
+      try { await sequelize.query(update); console.log('   ✅ Structure modèle mise à jour'); }
+      catch (error) {
+        if (error.message.includes('Duplicate column name')) console.log('   ℹ️ Colonne déjà présente');
+        else console.log(`   ⚠️ ${error.message}`);
+      }
+    }
+
     // 2. Mettre à jour le type ENUM du statut
     console.log('\n🔄 Mise à jour du type ENUM statut...');
     try {
@@ -108,7 +122,20 @@ async function updateDatabaseStructure() {
       console.log(`     - ${col.Field}: ${col.Type} ${col.Null === 'YES' ? '(nullable)' : '(required)'}`);
     });
 
-    // 6. Vérifier les données
+    // 6. Backfill design_json for existing modele_email if missing
+    console.log('\n🧩 Backfill design_json pour modele_email...');
+    try {
+      await sequelize.query(`
+        UPDATE modele_email
+        SET design_json = '{"body":{"rows":[],"values":{"backgroundColor":"#ffffff"}},"schemaVersion":7}'
+        WHERE design_json IS NULL
+      `);
+      console.log('   ✅ Backfill effectué');
+    } catch (error) {
+      console.log(`   ⚠️ ${error.message}`);
+    }
+
+    // 7. Vérifier les données
     const [count] = await sequelize.query('SELECT COUNT(*) as count FROM campagne_email');
     console.log(`\n📊 Total des campagnes: ${count[0].count}`);
 

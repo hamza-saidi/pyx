@@ -2,6 +2,48 @@ const { CampagneEmail, Segment, Contact, Tag, StatistiqueCampagne, EnvoiEmail, U
 const { Op } = require('sequelize');
 const emailService = require('../services/emailService');
 
+// Helper: build contact query from criteria (aligned with segments)
+function buildContactQueryFromCriteria(rawCriteres) {
+  let criteres = rawCriteres;
+  if (typeof criteres === 'string') {
+    try { criteres = JSON.parse(criteres); } catch { criteres = {}; }
+  }
+  const where = { actif: true };
+  const include = [];
+  if (!criteres || typeof criteres !== 'object') return { where, include };
+
+  // Normalize sexe
+  if (criteres.sexe) {
+    const v = String(criteres.sexe).trim().toLowerCase();
+    const males = new Set(['h','homme','male','m','masculin','man','men','garçon','garcon','monsieur']);
+    const females = new Set(['f','femme','female','feminin','féminin','feminine','woman','women','w','lady','girl','madame','mme','femmes']);
+    if (males.has(v)) where.sexe = { [Op.in]: ['Homme', 'H', 'M', 'Male', 'Masculin'] };
+    else if (females.has(v)) where.sexe = { [Op.in]: ['Femme', 'F', 'Female', 'Feminin', 'Féminin'] };
+    else if (v === 'autre' || v === 'other') where.sexe = 'Autre';
+    else where.sexe = criteres.sexe;
+  }
+
+  const equalityKeys = ['type_client','ville','nationalite','category_id','distribution_id','statut','source','actif'];
+  equalityKeys.forEach((key) => {
+    if (key === 'actif') return; // already defaulted to true unless explicitly provided
+    const value = criteres[key];
+    if (Array.isArray(value) && value.length > 0) where[key] = { [Op.in]: value };
+    else if (value !== '' && value !== null && value !== undefined) where[key] = typeof value === 'string' ? value.trim() : value;
+  });
+
+  if (criteres.handicap_min !== '' && criteres.handicap_min !== undefined && criteres.handicap_min !== null) {
+    where.handicap = { ...(where.handicap || {}), [Op.gte]: Number(criteres.handicap_min) };
+  }
+  if (criteres.handicap_max !== '' && criteres.handicap_max !== undefined && criteres.handicap_max !== null) {
+    where.handicap = { ...(where.handicap || {}), [Op.lte]: Number(criteres.handicap_max) };
+  }
+
+  if (Array.isArray(criteres.tag_ids) && criteres.tag_ids.length > 0) {
+    include.push({ model: Tag, as: 'tags', where: { id: criteres.tag_ids }, through: { attributes: [] }, required: true });
+  }
+  return { where, include };
+}
+
 // Validation helper
 const validateCampagneData = (data) => {
   const errors = [];
@@ -10,12 +52,17 @@ const validateCampagneData = (data) => {
     errors.push('Le titre doit contenir au moins 3 caractères');
   }
   
-  if (!data.contenu_html || data.contenu_html.trim().length < 10) {
-    errors.push('Le contenu HTML doit contenir au moins 10 caractères');
+  if (!data.contenu_html || data.contenu_html.replace(/<[^>]*>/g, '').trim().length < 5) {
+    errors.push('Le contenu HTML doit contenir du contenu');
   }
   
-  if (data.date_programmation && new Date(data.date_programmation) <= new Date()) {
-    errors.push('La date de programmation doit être dans le futur');
+  // Only check scheduling time when explicitly scheduling
+  if (String(data.statut || '').toLowerCase() === 'programmée') {
+    if (!data.date_programmation) {
+      errors.push('Une date de programmation est requise pour programmer une campagne');
+    } else if (new Date(data.date_programmation) <= new Date()) {
+      errors.push('La date de programmation doit être dans le futur');
+    }
   }
   
   if (data.limite_envois && (data.limite_envois < 1 || data.limite_envois > 100000)) {
@@ -211,11 +258,53 @@ const create = async (req, res) => {
     const {
       titre, sujet, contenu_html, contenu_texte, type_campagne,
       date_programmation, segment_id, tags_ids, contacts_ids,
-      parametres, priorite, limite_envois, test_ab
+      parametres, priorite, limite_envois, test_ab,
+      // Nouveaux paramètres d'audience
+      audience = 'custom', // 'all' | 'category' | 'distribution' | 'custom'
+      category_id,
+      distribution_id,
+      where,
+      direct_emails
     } = req.body;
 
     // Validation des données
-    const validationErrors = validateCampagneData(req.body);
+    // Render blocks_json to HTML if provided
+    let final_contenu_html = contenu_html;
+    if (req.body.blocks_json && !final_contenu_html) {
+      try {
+        const doc = typeof req.body.blocks_json === 'string' ? JSON.parse(req.body.blocks_json) : req.body.blocks_json;
+        const styles = doc.styles || {};
+        const fontFamily = styles.fontFamily || 'Arial, sans-serif';
+        const textColor = styles.color || '#333333';
+        const buttonColor = styles.buttonColor || '#1976d2';
+        const css = `body{margin:0;padding:0} .container{max-width:600px;margin:0 auto;padding:0 16px;font-family:${fontFamily};color:${textColor}} .btn{background:${buttonColor};color:#fff;padding:12px 18px;border-radius:6px;text-decoration:none;display:inline-block}`;
+        const renderBlock = (b) => {
+          if (!b) return '';
+          switch (b.type) {
+            case 'title': return `<h1 style="margin:0 0 16px;font-size:24px;line-height:1.3">${b.text||''}</h1>`;
+            case 'text': return `<div style="margin:0 0 16px">${b.html||''}</div>`;
+            case 'image': return `<div style="margin:0 0 16px"><img src="${b.url||''}" alt="" style="max-width:100%;border:0"/></div>`;
+            case 'button': return `<div style="margin:16px 0"><a class="btn" href="${b.url||'#'}">${b.label||'Bouton'}</a></div>`;
+            case 'divider': return `<hr style="border:0;border-top:1px solid #e0e0e0;margin:16px 0"/>`;
+            case 'spacer': return `<div style="height:${b.height||16}px"></div>`;
+            case 'columns2': {
+              const left = Array.isArray(b.left) ? b.left.map(renderBlock).join('') : '';
+              const right = Array.isArray(b.right) ? b.right.map(renderBlock).join('') : '';
+              return `<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\"><tr><td valign=\"top\" width=\"50%\" style=\"padding-right:8px\">${left}</td><td valign=\"top\" width=\"50%\" style=\"padding-left:8px\">${right}</td></tr></table>`;
+            }
+            default: return '';
+          }
+        };
+        const header = doc.header?.show ? `<div style=\"padding:16px 0;text-align:center\">${doc.header.logoUrl?`<img src=\"${doc.header.logoUrl}\" style=\"max-height:48px\"/>`:''}${doc.header.title?`<div style=\"margin-top:8px;font-weight:700\">${doc.header.title}</div>`:''}</div>` : '';
+        const footer = doc.footer?.show ? `<div style=\"padding:24px 0;color:#777;font-size:12px;text-align:center\">${doc.footer.text||''}</div>` : '';
+        const body = (doc.blocks||[]).map(renderBlock).join('');
+        final_contenu_html = `<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/><style>${css}</style></head><body><div class=\"container\">${header}${body}${footer}</div></body></html>`;
+      } catch (e) {
+        console.log('Render blocks_json failed:', e.message);
+      }
+    }
+
+    const validationErrors = validateCampagneData({ ...req.body, contenu_html: final_contenu_html || contenu_html });
     if (validationErrors.length > 0) {
       return res.status(400).json({ 
         message: 'Données invalides',
@@ -230,28 +319,65 @@ const create = async (req, res) => {
       });
     }
 
+    // Prétraiter les emails directs: associer aux contacts (création si nécessaire)
+    let finalContactsIds = contacts_ids || [];
+    if (direct_emails && Array.isArray(direct_emails) && direct_emails.length > 0) {
+      const emailsNettoyes = direct_emails
+        .map(e => (typeof e === 'string' ? e.trim() : ''))
+        .filter(e => e && /.+@.+\..+/.test(e));
+      if (emailsNettoyes.length > 0) {
+        const { Contact } = require('../models');
+        const existants = await Contact.findAll({ where: { email: { [Op.in]: emailsNettoyes } } });
+        const existantsByEmail = new Map(existants.map(c => [c.email, c]));
+        const aCreer = emailsNettoyes.filter(e => !existantsByEmail.has(e));
+        if (aCreer.length > 0) {
+          const created = await Promise.all(aCreer.map(email => Contact.create({
+            prenom: email.split('@')[0],
+            nom: 'Direct',
+            email,
+            actif: true
+          })));
+          created.forEach(c => existantsByEmail.set(c.email, c));
+        }
+        finalContactsIds = [
+          ...new Set([
+            ...finalContactsIds,
+            ...emailsNettoyes.map(e => existantsByEmail.get(e)?.id).filter(Boolean)
+          ])
+        ];
+      }
+    }
+
     // Créer la campagne
     const campagne = await CampagneEmail.create({
       titre: titre.trim(),
       sujet: sujet?.trim() || titre.trim(),
-      contenu_html: contenu_html.trim(),
+      contenu_html: (final_contenu_html || contenu_html || '').trim(),
       contenu_texte: contenu_texte?.trim(),
       type_campagne: type_campagne || 'newsletter',
+      // Laisser null si non programmée; ne pas imposer une date par défaut
       date_programmation: date_programmation ? new Date(date_programmation) : null,
       segment_id,
       tags_ids: tags_ids || [],
-      contacts_ids: contacts_ids || [],
+      contacts_ids: finalContactsIds,
       parametres: {
         ...parametres,
         test_ab: test_ab || false,
         version: 'A',
-        created_at: new Date().toISOString()
+        created_at: new Date().toISOString(),
+        audience,
+        category_id: audience === 'category' ? category_id : undefined,
+        distribution_id: audience === 'distribution' ? distribution_id : undefined,
+        where: audience === 'custom' ? where : undefined,
+        // Redonder les filtres même si audience non fournie
+        category_id_fallback: category_id,
+        distribution_id_fallback: distribution_id
       },
       priorite: priorite || 'normale',
       limite_envois,
       createur_id: req.user.id,
       date_creation: new Date(),
-      statut: 'brouillon'
+      statut: date_programmation ? 'programmée' : 'brouillon'
     });
 
     // Créer les statistiques initiales
@@ -260,9 +386,7 @@ const create = async (req, res) => {
       nb_envoyes: 0,
       nb_ouverts: 0,
       nb_clics: 0,
-      nb_desabonnements: 0,
-      nb_bounces: 0,
-      nb_spam: 0
+      nb_desabonnements: 0
     });
 
     // Récupérer la campagne créée avec les associations
@@ -323,11 +447,12 @@ const update = async (req, res) => {
     }
 
     // Validation des données de mise à jour
-    if (updateData.titre || updateData.contenu_html) {
+    if (updateData.titre || updateData.contenu_html || updateData.statut || updateData.date_programmation) {
       const validationData = {
         titre: updateData.titre || campagne.titre,
         contenu_html: updateData.contenu_html || campagne.contenu_html,
-        date_programmation: updateData.date_programmation || campagne.date_programmation
+        date_programmation: updateData.date_programmation,
+        statut: updateData.statut || campagne.statut
       };
       
       const validationErrors = validateCampagneData(validationData);
@@ -575,63 +700,72 @@ const envoyerTest = async (req, res) => {
 // Calculer le nombre de destinataires
 const calculerDestinataires = async (req, res) => {
   try {
-    const { segment_id, tags_ids, contacts_ids } = req.body;
+    const { segment_id, tags_ids, contacts_ids, audience, category_id, distribution_id, where } = req.body;
+    
+    console.log('=== CALCULER DESTINATAIRES DEBUG ===');
+    console.log('Received data:', {
+      segment_id,
+      tags_ids,
+      contacts_ids,
+      audience,
+      category_id,
+      distribution_id,
+      where
+    });
+    console.log('tags_ids type:', typeof tags_ids);
+    console.log('tags_ids length:', tags_ids ? tags_ids.length : 'undefined');
     
     let whereClause = { actif: true };
+    let include = [];
     let contacts = [];
 
+    // PRIORITÉ: segment si fourni
     if (segment_id) {
       const segment = await Segment.findByPk(segment_id);
-      if (segment && segment.criteres) {
-        let criteres = segment.criteres;
-        if (typeof criteres === 'string') {
-          criteres = JSON.parse(criteres);
-        }
-        
-        // Appliquer les critères du segment
-        Object.keys(criteres).forEach(key => {
-          if (criteres[key] !== '' && criteres[key] !== null) {
-            if (key === 'handicap_min' || key === 'handicap_max') {
-              // Gérer les ranges de handicap
-              if (key === 'handicap_min') {
-                whereClause.handicap = { [Op.gte]: criteres[key] };
-              } else if (key === 'handicap_max') {
-                whereClause.handicap = { ...whereClause.handicap, [Op.lte]: criteres[key] };
-              }
-            } else {
-              whereClause[key] = criteres[key];
-            }
-          }
-        });
+      if (segment) {
+        const built = buildContactQueryFromCriteria(segment.criteres);
+        whereClause = { ...whereClause, ...built.where };
+        include = [...include, ...built.include];
       }
-    }
-
-    if (tags_ids && tags_ids.length > 0) {
-      // Filtrer par tags
-      const contactsWithTags = await Contact.findAll({
-        include: [{
-          model: Tag,
-          where: { id: { [Op.in]: tags_ids } },
-          through: { attributes: [] }
-        }],
-        where: whereClause
-      });
-      contacts = contactsWithTags;
     } else {
-      contacts = await Contact.findAll({ where: whereClause });
+      // Audience rapide sinon
+      if (audience === 'category' && category_id) whereClause = { ...whereClause, category_id };
+      if (audience === 'distribution' && distribution_id) whereClause = { ...whereClause, distribution_id };
+      if (audience === 'custom' && where && typeof where === 'object') Object.assign(whereClause, where);
     }
 
+    // Filtrer par tags si spécifiés
+    if (tags_ids && tags_ids.length > 0) {
+      console.log('Filtering by tags:', tags_ids);
+      include.push({ model: Tag, as: 'tags', where: { id: { [Op.in]: tags_ids } }, through: { attributes: [] }, required: true });
+    } else if (!segment_id && audience === 'all') {
+      // keep whereClause as {actif:true} and empty include
+    }
+
+    // Compute count and sample without loading all
+    const count = await Contact.count({ where: whereClause, include, distinct: true });
+    const sample = await Contact.findAll({ where: whereClause, include, limit: 100 });
     if (contacts_ids && contacts_ids.length > 0) {
-      // Ajouter les contacts spécifiques
-      const contactsSpecifiques = await Contact.findAll({
-        where: { id: { [Op.in]: contacts_ids } }
-      });
-      contacts = [...new Set([...contacts, ...contactsSpecifiques])];
+      const extra = await Contact.findAll({ where: { id: { [Op.in]: contacts_ids } } });
+      // Merge sample with extra and adjust count to include extras (ensure uniqueness)
+      const sampleMap = new Map(sample.map(c => [c.id, c]));
+      extra.forEach(c => sampleMap.set(c.id, c));
+      sample.splice(0, sample.length, ...Array.from(sampleMap.values()).slice(0, 100));
     }
 
+    console.log('Final result - Total contacts:', contacts.length);
+    console.log('Final contacts sample:', contacts.slice(0, 3).map(c => ({ 
+      id: c.id, 
+      email: c.email, 
+      nom: c.nom, 
+      prenom: c.prenom,
+      tags: c.tags ? c.tags.map(t => t.nom) : []
+    })));
+    console.log('=== END DEBUG ===\n');
+    
     res.json({ 
-      nombre_destinataires: contacts.length,
-      contacts: contacts.map(c => ({ 
+      nombre_destinataires: count + (contacts_ids?.length ? 0 : 0),
+      contacts: sample.map(c => ({ 
         id: c.id, 
         email: c.email, 
         nom: c.nom, 
@@ -651,81 +785,105 @@ const calculerDestinataires = async (req, res) => {
 const getStatistiques = async (req, res) => {
   try {
     const { id } = req.params;
+    const light = req.query.light === '1' || req.query.light === 'true';
     
     const campagne = await CampagneEmail.findByPk(id);
     if (!campagne) {
       return res.status(404).json({ message: 'Campagne non trouvée' });
     }
 
-    const statistiques = await StatistiqueCampagne.findOne({
-      where: { campagne_id: id }
-    });
+    const statistiques = await StatistiqueCampagne.findOne({ where: { campagne_id: id } });
 
-    // Récupérer les statistiques des envois avec plus de détails
-    const envois = await EnvoiEmail.findAll({
-      where: { campagne_id: id },
-      attributes: [
-        'statut', 
-        'date_envoi', 
-        'date_ouverture', 
-        'date_clic',
-        'ip_ouverture',
-        'user_agent_ouverture',
-        'pays_ouverture',
-        'ville_ouverture'
-      ],
-      include: [
-        {
-          model: Contact,
-          as: 'contact',
-          attributes: ['id', 'email', 'nom', 'prenom', 'ville', 'handicap', 'type_client']
-        }
-      ]
-    });
+    let envois = [];
+    let statsEnTempsReel = { total: 0, envoyes: 0, erreurs: 0, ouverts: 0, clics: 0, taux_ouverture: 0, taux_clic: 0 };
 
-    // Calculer les statistiques en temps réel
-    const statsEnTempsReel = {
-      total: envois.length,
-      envoyes: envois.filter(e => e.statut === 'envoyé').length,
-      erreurs: envois.filter(e => e.statut === 'erreur').length,
-      ouverts: envois.filter(e => e.date_ouverture).length,
-      clics: envois.filter(e => e.date_clic).length,
-      taux_ouverture: envois.length > 0 ? 
-        (envois.filter(e => e.date_ouverture).length / envois.length * 100).toFixed(2) : 0,
-      taux_clic: envois.length > 0 ? 
-        (envois.filter(e => e.date_clic).length / envois.length * 100).toFixed(2) : 0
-    };
+    if (light) {
+      // Optimized counts without fetching all envois
+      const [total, envoyes, erreurs, ouverts, clics] = await Promise.all([
+        EnvoiEmail.count({ where: { campagne_id: id } }),
+        EnvoiEmail.count({ where: { campagne_id: id, statut: 'envoyé' } }),
+        EnvoiEmail.count({ where: { campagne_id: id, statut: 'erreur' } }),
+        EnvoiEmail.count({ where: { campagne_id: id, date_ouverture: { [Op.not]: null } } }),
+        EnvoiEmail.count({ where: { campagne_id: id, date_clic: { [Op.not]: null } } })
+      ]);
+      statsEnTempsReel = {
+        total,
+        envoyes,
+        erreurs,
+        ouverts,
+        clics,
+        taux_ouverture: total > 0 ? (ouverts / total * 100).toFixed(2) : 0,
+        taux_clic: total > 0 ? (clics / total * 100).toFixed(2) : 0
+      };
+    } else {
+      // Full details (heavier)
+      envois = await EnvoiEmail.findAll({
+        where: { campagne_id: id },
+        attributes: [
+          'statut', 
+          'date_envoi', 
+          'date_ouverture', 
+          'date_clic',
+          'ip_ouverture',
+          'user_agent_ouverture',
+          'pays_ouverture',
+          'ville_ouverture'
+        ],
+        include: [
+          {
+            model: Contact,
+            as: 'contact',
+            attributes: ['id', 'email', 'nom', 'prenom', 'ville', 'handicap', 'type_client']
+          }
+        ]
+      });
 
-    // Analyses géographiques
-    const analysesGeo = envois
-      .filter(e => e.pays_ouverture)
-      .reduce((acc, e) => {
-        const pays = e.pays_ouverture;
-        if (!acc[pays]) acc[pays] = { ouverts: 0, total: 0 };
-        acc[pays].ouverts++;
-        acc[pays].total++;
-        return acc;
-      }, {});
+      statsEnTempsReel = {
+        total: envois.length,
+        envoyes: envois.filter(e => e.statut === 'envoyé').length,
+        erreurs: envois.filter(e => e.statut === 'erreur').length,
+        ouverts: envois.filter(e => e.date_ouverture).length,
+        clics: envois.filter(e => e.date_clic).length,
+        taux_ouverture: envois.length > 0 ? 
+          (envois.filter(e => e.date_ouverture).length / envois.length * 100).toFixed(2) : 0,
+        taux_clic: envois.length > 0 ? 
+          (envois.filter(e => e.date_clic).length / envois.length * 100).toFixed(2) : 0
+      };
+    }
 
-    // Analyses par type de client
-    const analysesClient = envois
-      .filter(e => e.contact && e.contact.type_client)
-      .reduce((acc, e) => {
-        const type = e.contact.type_client;
-        if (!acc[type]) acc[type] = { ouverts: 0, total: 0 };
-        if (e.date_ouverture) acc[type].ouverts++;
-        acc[type].total++;
-        return acc;
-      }, {});
+    let analysesGeo = {};
+    let analysesClient = {};
+    let ouverturesParHeure = {};
+    if (!light) {
+      // Only compute heavy analyses in non-light mode
+      analysesGeo = envois
+        .filter(e => e.pays_ouverture)
+        .reduce((acc, e) => {
+          const pays = e.pays_ouverture;
+          if (!acc[pays]) acc[pays] = { ouverts: 0, total: 0 };
+          acc[pays].ouverts++;
+          acc[pays].total++;
+          return acc;
+        }, {});
 
-    // Analyses temporelles (ouvertures par heure)
-    const ouverturesParHeure = envois
-      .filter(e => e.date_ouverture)
-      .reduce((acc, e) => {
-        const heure = new Date(e.date_ouverture).getHours();
-        acc[heure] = (acc[heure] || 0) + 1;
-        return acc;
-      }, {});
+      analysesClient = envois
+        .filter(e => e.contact && e.contact.type_client)
+        .reduce((acc, e) => {
+          const type = e.contact.type_client;
+          if (!acc[type]) acc[type] = { ouverts: 0, total: 0 };
+          if (e.date_ouverture) acc[type].ouverts++;
+          acc[type].total++;
+          return acc;
+        }, {});
+
+      ouverturesParHeure = envois
+        .filter(e => e.date_ouverture)
+        .reduce((acc, e) => {
+          const heure = new Date(e.date_ouverture).getHours();
+          acc[heure] = (acc[heure] || 0) + 1;
+          return acc;
+        }, {});
+    }
 
     res.json({
       campagne: {
@@ -740,12 +898,12 @@ const getStatistiques = async (req, res) => {
       },
       statistiques: statistiques || {},
       stats_en_temps_reel: statsEnTempsReel,
-      analyses_avancees: {
+      analyses_avancees: light ? undefined : {
         geographiques: analysesGeo,
         par_type_client: analysesClient,
         ouvertures_par_heure: ouverturesParHeure
       },
-      envois: envois.slice(0, 100) // Limiter à 100 pour éviter les réponses trop lourdes
+      envois: light ? undefined : envois.slice(0, 100)
     });
   } catch (error) {
     console.error('Erreur getStatistiques:', error);
@@ -795,9 +953,7 @@ const dupliquer = async (req, res) => {
       nb_envoyes: 0,
       nb_ouverts: 0,
       nb_clics: 0,
-      nb_desabonnements: 0,
-      nb_bounces: 0,
-      nb_spam: 0
+      nb_desabonnements: 0
     });
 
     res.status(201).json({

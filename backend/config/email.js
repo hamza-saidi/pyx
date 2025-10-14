@@ -1,12 +1,15 @@
 module.exports = {
+  // Sélection du fournisseur d'envoi: 'smtp' | 'graph'
+  provider: process.env.MAIL_PROVIDER || 'graph',
   // Configuration SMTP par défaut
   smtp: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
     port: process.env.SMTP_PORT || 587,
     secure: false, // true pour 465, false pour autres ports
     auth: {
-      user: process.env.SMTP_USER || 'your-email@gmail.com',
-      pass: process.env.SMTP_PASS || 'your-app-password'
+      user: process.env.SMTP_USER || 'kokoi12345669@gmail.com',
+      pass: process.env.SMTP_PASS || 'isps wagf afum attt'
+
     },
     tls: {
       rejectUnauthorized: false
@@ -21,7 +24,7 @@ module.exports = {
   },
 
   // Configuration de l'expéditeur
-  from: process.env.SMTP_FROM || 'noreply@golfclub.com',
+  from: process.env.SMTP_FROM || process.env.GRAPH_FROM || 'noreply@golfclub.com',
 
   // Configuration des en-têtes personnalisés
   headers: {
@@ -33,7 +36,20 @@ module.exports = {
   limits: {
     emailsPerSecond: 10, // Nombre d'emails par seconde pour éviter le spam
     maxRetries: 3, // Nombre maximum de tentatives en cas d'échec
-    retryDelay: 5000 // Délai entre les tentatives en millisecondes
+    retryDelay: 5000, // Délai entre les tentatives en millisecondes
+    batchSize: 50,          // Batches plus petits
+    dailyLimit: 500   
+  },
+
+  // Configuration Microsoft Graph (application Azure AD en mode client credentials)
+  graph: {
+    tenantId: process.env.GRAPH_TENANT_ID || '',
+    clientId: process.env.GRAPH_CLIENT_ID || '',
+    clientSecret: process.env.GRAPH_CLIENT_SECRET || '',
+    // Utilisateur/boîte aux lettres expéditeur: email ou id Graph
+    senderUserId: process.env.GRAPH_SENDER_USER_ID || '',
+    senderEmail: process.env.GRAPH_SENDER_EMAIL || process.env.SMTP_FROM || 'noreply@golfclub.com',
+    saveToSentItems: (process.env.GRAPH_SAVE_TO_SENT_ITEMS || 'true') === 'true'
   },
 
   // Configuration des templates

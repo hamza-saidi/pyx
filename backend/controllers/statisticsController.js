@@ -31,30 +31,34 @@ exports.getByCampaign = async (req, res) => {
       return res.status(404).json({ message: 'Campagne non trouvée' });
     }
 
-    // Calculer les statistiques en temps réel
+    // Calculer les statistiques en temps réel depuis la table StatistiqueCampagne
+    const statsEnTempsReel = {
+      total: stats.nb_envoyes + stats.nb_erreurs,
+      envoyes: stats.nb_envoyes,
+      erreurs: stats.nb_erreurs || 0,
+      ouverts: stats.nb_ouverts,
+      clics: stats.nb_clics,
+      taux_ouverture: stats.nb_envoyes > 0 ? 
+        (stats.nb_ouverts / stats.nb_envoyes * 100).toFixed(2) : 0,
+      taux_clic: stats.nb_envoyes > 0 ? 
+        (stats.nb_clics / stats.nb_envoyes * 100).toFixed(2) : 0
+    };
+
+    // Récupérer les détails des envois pour l'affichage
     const envois = await EnvoiEmail.findAll({
       where: { campagne_id: campaignId },
       attributes: [
+        'id',
+        'email_destinataire',
         'statut',
         'date_envoi',
         'date_ouverture',
         'date_clic',
-        'ip_ouverture',
-        'user_agent_ouverture'
-      ]
+        'nombre_ouvertures',
+        'nombre_clics'
+      ],
+      limit: 50 // Limiter pour éviter les réponses trop lourdes
     });
-
-    const statsEnTempsReel = {
-      total: envois.length,
-      envoyes: envois.filter(e => e.statut === 'envoyé').length,
-      erreurs: envois.filter(e => e.statut === 'erreur').length,
-      ouverts: envois.filter(e => e.date_ouverture).length,
-      clics: envois.filter(e => e.date_clic).length,
-      taux_ouverture: envois.length > 0 ? 
-        (envois.filter(e => e.date_ouverture).length / envois.length * 100).toFixed(2) : 0,
-      taux_clic: envois.length > 0 ? 
-        (envois.filter(e => e.date_clic).length / envois.length * 100).toFixed(2) : 0
-    };
 
     res.json({
       campagne: {
@@ -156,11 +160,8 @@ exports.getDashboard = async (req, res) => {
       ]
     });
 
-    // Statistiques des RSVP
+    // Statistiques des RSVP (pas de filtre par date car pas de createdAt)
     const statsRsvp = await Rsvp.findAll({
-      where: {
-        createdAt: { [Op.gte]: dateDebut }
-      },
       attributes: [
         'statut',
         [sequelize.fn('COUNT', sequelize.col('id')), 'count']

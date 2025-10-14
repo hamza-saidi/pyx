@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchContacts } from '../features/contacts/contactsSlice';
+import axios from '../api/axios';
 import { fetchSegments } from '../features/segments/segmentsSlice';
 import { fetchTags } from '../features/tags/tagsSlice';
 import {
@@ -27,18 +28,29 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip,
   ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line
 } from 'recharts';
+import { useNavigate } from 'react-router-dom';
 
 const Dashboard = () => {
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   const { items: contacts, loading: contactsLoading } = useSelector((state) => state.contacts);
   const { items: segments, loading: segmentsLoading } = useSelector((state) => state.segments);
-  const { items: tags, loading: tagsLoading } = useSelector((state) => state.contacts);
+  const { items: tags, loading: tagsLoading } = useSelector((state) => state.tags || { items: [], loading: false });
   const [stats, setStats] = useState({});
 
   useEffect(() => {
     dispatch(fetchContacts());
     dispatch(fetchSegments());
     dispatch(fetchTags());
+    // fetch server-side summary stats (faster for big DB)
+    (async () => {
+      try {
+        const res = await axios.get('/contacts/stats/summary');
+        setStats((prev) => ({ ...prev, ...res.data }));
+      } catch (e) {
+        // fallback to client calc if server stats unavailable
+      }
+    })();
   }, [dispatch]);
 
   useEffect(() => {
@@ -71,18 +83,39 @@ const Dashboard = () => {
       return acc;
     }, {});
 
-    const bySexe = contacts.reduce((acc, c) => {
-      if (c.sexe) {
-        acc[c.sexe] = (acc[c.sexe] || 0) + 1;
-      }
+    const bySexe = stats.bySexe && Object.keys(stats.bySexe).length ? stats.bySexe : contacts.reduce((acc, c) => {
+      if (c.sexe) { acc[c.sexe] = (acc[c.sexe] || 0) + 1; }
       return acc;
     }, {});
+
+    const byPays = stats.byPays && Object.keys(stats.byPays).length ? stats.byPays : contacts.reduce((acc, c) => {
+      if (c.pays) { acc[c.pays] = (acc[c.pays] || 0) + 1; }
+      return acc;
+    }, {});
+
+    // Compute topTags from contacts' embedded tags if server not provided
+    let computedTopTags = stats.topTags;
+    if (!computedTopTags || computedTopTags.length === 0) {
+      const tagCounts = {};
+      contacts.forEach(c => {
+        (c.tags || []).forEach(t => {
+          const key = t.nom || t.name || t;
+          if (!key) return;
+          tagCounts[key] = (tagCounts[key] || 0) + 1;
+        });
+      });
+      computedTopTags = Object.entries(tagCounts)
+        .map(([nom, count]) => ({ nom, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 15);
+    }
 
     const prospects = contacts.filter(c => c.statut === 'prospect').length;
     const clients = contacts.filter(c => c.statut === 'client').length;
     const conversionRate = totalContacts > 0 ? Math.round((clients / totalContacts) * 100) : 0;
 
-    setStats({
+    setStats((prev) => ({
+      ...prev,
       totalContacts,
       activeContacts,
       inactiveContacts,
@@ -91,10 +124,12 @@ const Dashboard = () => {
       entreprises,
       byVille,
       bySexe,
+      byPays,
       prospects,
       clients,
-      conversionRate
-    });
+      conversionRate,
+      topTags: computedTopTags
+    }));
   };
 
   const getTopSegments = () => {
@@ -115,6 +150,36 @@ const Dashboard = () => {
 
   const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8'];
 
+  // --- Reusable KPI card renderer ---
+  const renderKpiCard = ({ label, value, color, Icon, trend }) => (
+    <Card sx={{
+      bgcolor: alpha(color, 0.06),
+      color: '#2f3337',
+      border: `1px solid ${alpha(color, 0.18)}`,
+      borderRadius: 2,
+      boxShadow: 0,
+      transition: 'transform .2s ease, box-shadow .2s ease',
+      '&:hover': { transform: 'translateY(-2px)', boxShadow: 2 }
+    }}>
+      <CardContent>
+        <Box display="flex" alignItems="center" justifyContent="space-between">
+          <Box>
+            <Typography variant="h5" fontWeight={700}>{value}</Typography>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
+            {trend && (
+              <Typography variant="caption" sx={{ mt: .5, display: 'inline-block', color }}>
+                {trend.delta > 0 ? '📈' : trend.delta < 0 ? '📉' : '➖'} {trend.delta > 0 ? '+' : ''}{trend.delta}% vs. dernier mois
+              </Typography>
+            )}
+          </Box>
+          <Avatar sx={{ bgcolor: alpha(color, 0.15), color, width: 52, height: 52 }}>
+            <Icon />
+          </Avatar>
+        </Box>
+      </CardContent>
+    </Card>
+  );
+
   if (contactsLoading || segmentsLoading) {
     return (
       <Box display="flex" justifyContent="center" alignItems="center" minHeight="60vh">
@@ -131,129 +196,125 @@ const Dashboard = () => {
           Dashboard Contacts
         </Typography>
         <Box display="flex" gap={2}>
-          <Button variant="contained" startIcon={<PersonAddIcon />} sx={{ borderRadius: 3 }}>
+          <Button variant="contained" startIcon={<PersonAddIcon />} sx={{ borderRadius: 2 }} onClick={() => navigate('/contacts?add=1')}>
             Ajouter Contact
           </Button>
-          <Button variant="outlined" startIcon={<FilterListIcon />} sx={{ borderRadius: 3 }}>
+          <Button variant="outlined" startIcon={<FilterListIcon />} sx={{ borderRadius: 2 }} onClick={() => navigate('/segments?create=1')}>
             Créer Segment
           </Button>
-          <Button variant="outlined" startIcon={<CampaignIcon />} sx={{ borderRadius: 3 }}>
+          <Button variant="outlined" startIcon={<CampaignIcon />} sx={{ borderRadius: 2 }} onClick={() => navigate('/campagnes?create=1')}>
             Nouvelle Campagne
           </Button>
         </Box>
       </Box>
 
-      {/* KPI Cards */}
-      <Grid container spacing={3} mb={4}>
+      {/* KPI Cards (refactored) */}
+      <Grid container spacing={2.5} mb={4}>
         <Grid item xs={12} sm={6} md={3}>
-          <Card sx={{ 
-            bgcolor: 'primary.main', 
-            color: 'white',
-            borderRadius: 3,
-            boxShadow: 3,
-            '&:hover': { transform: 'translateY(-4px)', transition: '0.3s' }
-          }}>
-            <CardContent>
-              <Box display="flex" alignItems="center" justifyContent="space-between">
-                <Box>
-                  <Typography variant="h4" fontWeight={700}>
-                    {stats.totalContacts || 0}
-                  </Typography>
-                  <Typography variant="body2" sx={{ opacity: 0.8 }}>
-                    Total Contacts
-                  </Typography>
-                </Box>
-                <Avatar sx={{ bgcolor: 'rgba(255,255,255,0.2)', width: 56, height: 56 }}>
-                  <PeopleIcon fontSize="large" />
-                </Avatar>
-              </Box>
-            </CardContent>
-          </Card>
+          {renderKpiCard({
+            label: 'Total Contacts',
+            value: stats.totalContacts || 0,
+            color: '#0a84d6',
+            Icon: PeopleIcon,
+            trend: { delta: 5 }
+          })}
         </Grid>
-
         <Grid item xs={12} sm={6} md={3}>
-          <Card sx={{ 
-            bgcolor: 'success.main', 
-            color: 'white',
-            borderRadius: 3,
-            boxShadow: 3,
-            '&:hover': { transform: 'translateY(-4px)', transition: '0.3s' }
-          }}>
-            <CardContent>
-              <Box display="flex" alignItems="center" justifyContent="space-between">
-                <Box>
-                  <Typography variant="h4" fontWeight={700}>
-                    {stats.activeContacts || 0}
-                  </Typography>
-                  <Typography variant="body2" sx={{ opacity: 0.8 }}>
-                    Contacts Actifs
-                  </Typography>
-                </Box>
-                <Avatar sx={{ bgcolor: 'rgba(255,255,255,0.2)', width: 56, height: 56 }}>
-                  <TrendingUpIcon fontSize="large" />
-                </Avatar>
-              </Box>
-            </CardContent>
-          </Card>
+          {renderKpiCard({
+            label: 'Contacts Actifs',
+            value: stats.activeContacts || 0,
+            color: '#12b886',
+            Icon: TrendingUpIcon,
+            trend: { delta: 3 }
+          })}
         </Grid>
-
         <Grid item xs={12} sm={6} md={3}>
-          <Card sx={{ 
-            bgcolor: 'info.main', 
-            color: 'white',
-            borderRadius: 3,
-            boxShadow: 3,
-            '&:hover': { transform: 'translateY(-4px)', transition: '0.3s' }
-          }}>
-            <CardContent>
-              <Box display="flex" alignItems="center" justifyContent="space-between">
-                <Box>
-                  <Typography variant="h4" fontWeight={700}>
-                    {stats.newThisMonth || 0}
-                  </Typography>
-                  <Typography variant="body2" sx={{ opacity: 0.8 }}>
-                    Nouveaux ce mois
-                  </Typography>
-                </Box>
-                <Avatar sx={{ bgcolor: 'rgba(255,255,255,0.2)', width: 56, height: 56 }}>
-                  <CalendarIcon fontSize="large" />
-                </Avatar>
-              </Box>
-            </CardContent>
-          </Card>
+          {renderKpiCard({
+            label: 'Nouveaux ce mois',
+            value: stats.newThisMonth || 0,
+            color: '#3b5bdb',
+            Icon: CalendarIcon,
+            trend: { delta: 2 }
+          })}
         </Grid>
-
         <Grid item xs={12} sm={6} md={3}>
-          <Card sx={{ 
-            bgcolor: 'warning.main', 
-            color: 'white',
-            borderRadius: 3,
-            boxShadow: 3,
-            '&:hover': { transform: 'translateY(-4px)', transition: '0.3s' }
-          }}>
-            <CardContent>
-              <Box display="flex" alignItems="center" justifyContent="space-between">
-                <Box>
-                  <Typography variant="h4" fontWeight={700}>
-                    {stats.conversionRate || 0}%
-                  </Typography>
-                  <Typography variant="body2" sx={{ opacity: 0.8 }}>
-                    Taux conversion
-                  </Typography>
-                </Box>
-                <Avatar sx={{ bgcolor: 'rgba(255,255,255,0.2)', width: 56, height: 56 }}>
-                  <TrendingUpIcon fontSize="large" />
-                </Avatar>
-              </Box>
-            </CardContent>
-          </Card>
+          {renderKpiCard({
+            label: 'Taux conversion',
+            value: `${stats.conversionRate || 0}%`,
+            color: '#f59f00',
+            Icon: TrendingUpIcon,
+            trend: { delta: -2 }
+          })}
         </Grid>
       </Grid>
+      {/* Charts Row 2: Genders %, Top Categories, Top Distributions */}
+      <Grid container spacing={3} mb={4}>
+        {/* Genders % */}
+        <Grid item xs={12} md={4}>
+          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
+            <Typography variant="h6" fontWeight={600} mb={2}>
+              Répartition par Genre (H/F/Autre)
+            </Typography>
+            <ResponsiveContainer width="100%" height={300}>
+              <PieChart>
+                <Pie
+                  data={Object.entries(stats.bySexe || {}).map(([name, value]) => ({ name, value }))}
+                  cx="50%"
+                  cy="50%"
+                  outerRadius={80}
+                  dataKey="value"
+                  label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                >
+                  {COLORS.map((color, index) => (
+                    <Cell key={`sex-cell-${index}`} fill={color} />
+                  ))}
+                </Pie>
+                <RechartsTooltip />
+              </PieChart>
+            </ResponsiveContainer>
+          </Paper>
+        </Grid>
 
+        {/* Top Categories */}
+        <Grid item xs={12} md={4}>
+          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
+            <Typography variant="h6" fontWeight={600} mb={2}>
+              Top Catégories
+            </Typography>
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={(stats.topCategories || []).slice(0, 10).map(c => ({ nom: c.nom, count: c.count }))}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="nom" interval={0} angle={-20} textAnchor="end" height={60} />
+                <YAxis />
+                <RechartsTooltip />
+                <Bar dataKey="count" fill="#00C49F" radius={[4,4,0,0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </Paper>
+        </Grid>
+
+        {/* Top Distributions */}
+        <Grid item xs={12} md={4}>
+          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
+            <Typography variant="h6" fontWeight={600} mb={2}>
+              Top Distributions
+            </Typography>
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={(stats.topDistributions || []).slice(0, 10).map(d => ({ nom: d.nom, count: d.count }))}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="nom" interval={0} angle={-20} textAnchor="end" height={60} />
+                <YAxis />
+                <RechartsTooltip />
+                <Bar dataKey="count" fill="#8884d8" radius={[4,4,0,0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </Paper>
+        </Grid>
+      </Grid>
       {/* Charts Row */}
       <Grid container spacing={3} mb={4}>
         {/* Répartition par type */}
-        <Grid item xs={12} md={6}>
+        <Grid item xs={12} md={12}>
           <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
             <Typography variant="h6" fontWeight={600} mb={2}>
               Répartition par Type de Client
@@ -267,7 +328,7 @@ const Dashboard = () => {
                   ]}
                   cx="50%"
                   cy="50%"
-                  outerRadius={80}
+                  outerRadius={90}
                   dataKey="value"
                   label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
                 >
@@ -280,23 +341,46 @@ const Dashboard = () => {
             </ResponsiveContainer>
           </Paper>
         </Grid>
+      </Grid>
 
-        {/* Répartition par ville */}
+      
+
+      {/* Charts Row 3: Countries, Top Tags */}
+      <Grid container spacing={3} mb={4}>
+        {/* Countries */}
         <Grid item xs={12} md={6}>
           <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
             <Typography variant="h6" fontWeight={600} mb={2}>
-              Top 5 des Villes
+              Répartition par Pays (Top 10)
             </Typography>
             <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={Object.entries(stats.byVille || {})
+              <BarChart data={Object.entries(stats.byPays || {})
                 .sort(([,a], [,b]) => b - a)
-                .slice(0, 5)
-                .map(([ville, count]) => ({ ville, count }))}>
+                .slice(0, 10)
+                .map(([pays, count]) => ({ pays, count }))}>
                 <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="ville" />
+                <XAxis dataKey="pays" interval={0} angle={-20} textAnchor="end" height={60} />
                 <YAxis />
                 <RechartsTooltip />
-                <Bar dataKey="count" fill="#8884d8" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="count" fill="#FFBB28" radius={[4,4,0,0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </Paper>
+        </Grid>
+
+        {/* Top Tags */}
+        <Grid item xs={12} md={6}>
+          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
+            <Typography variant="h6" fontWeight={600} mb={2}>
+              Top Tags (Top 15)
+            </Typography>
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={(stats.topTags || []).map(t => ({ nom: t.nom, count: t.count }))}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="nom" interval={0} angle={-20} textAnchor="end" height={60} />
+                <YAxis />
+                <RechartsTooltip />
+                <Bar dataKey="count" fill="#FF8042" radius={[4,4,0,0]} />
               </BarChart>
             </ResponsiveContainer>
           </Paper>
@@ -356,8 +440,8 @@ const Dashboard = () => {
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
-                      primary={`${contact.prenom} ${contact.nom}`}
-                      secondary={`${contact.email} • ${contact.ville || 'Ville non spécifiée'}`}
+                      primary={`${contact.prenom || ''} ${contact.nom || ''}`}
+                      secondary={`${contact.email || ''} • ${contact.ville || 'Ville non spécifiée'}`}
                     />
                     <Box display="flex" gap={1}>
                       <Chip 

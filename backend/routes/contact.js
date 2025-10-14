@@ -5,6 +5,8 @@ const { authenticateToken } = require('../middleware/auth');
 const multer = require('multer');
 const upload = multer({ dest: 'uploads/' });
 
+// Public registration endpoint (no auth)
+router.post('/public', contactController.create);
 // CRUD
 router.post('/', authenticateToken, contactController.create);
 router.get('/', authenticateToken, contactController.getAll);
@@ -19,9 +21,13 @@ router.patch('/:id/disable', authenticateToken, contactController.disable);
 router.post('/:id/tags', authenticateToken, contactController.addTag);
 router.delete('/:id/tags', authenticateToken, contactController.removeTag);
 
-// Import/export CSV
-router.post('/import', authenticateToken, upload.single('file'), contactController.importCsv);
-router.get('/export', authenticateToken, contactController.exportCsv);
+// Import/export files
+router.post('/import', authenticateToken, upload.single('file'), contactController.importFile);
+router.get('/export/csv', authenticateToken, contactController.exportCsv);
+router.get('/export/excel', authenticateToken, contactController.exportExcel);
+// Dashboard stats
+router.get('/stats/summary', authenticateToken, contactController.getStats);
+router.get('/export/template', authenticateToken, contactController.exportTemplate);
 
 // Recherche avancée, pagination, tri : GET /?nom=&email=&statut=&ville=&pays=&page=&limit=&sort=&order=
 

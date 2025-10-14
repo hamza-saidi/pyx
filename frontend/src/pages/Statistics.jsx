@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { fetchStatistics } from '../features/statistics/statisticsSlice';
+import { fetchStatistics, fetchDashboard, fetchComparison, fetchSegmentStats } from '../features/statistics/statisticsSlice';
 import { fetchCampaigns } from '../features/campaigns/campaignsSlice';
 import { fetchSegments } from '../features/segments/segmentsSlice';
-import { fetchEvents } from '../features/events/eventsSlice';
 import {
   Box, Typography, CircularProgress, MenuItem, Select, FormControl, InputLabel, Paper,
   Grid, Card, CardContent, CardHeader, Tabs, Tab, Chip, Alert, Button,
@@ -23,7 +22,6 @@ import {
   Event as EventIcon,
   Email as EmailIcon,
   Visibility as VisibilityIcon,
-  Click as ClickIcon,
   Cancel as CancelIcon,
   CheckCircle as CheckCircleIcon,
   Schedule as ScheduleIcon
@@ -31,25 +29,21 @@ import {
 
 const Statistics = () => {
   const dispatch = useDispatch();
-  const { items: campaigns } = useSelector((state) => state.campaigns);
-  const { items: segments } = useSelector((state) => state.segments);
-  const { items: events } = useSelector((state) => state.events);
-  const { data, loading, error } = useSelector((state) => state.statistics);
+  const { items: campaigns = [] } = useSelector((state) => state.campaigns || {});
+  const { items: segments = [] } = useSelector((state) => state.segments || {});
+  const { data, dashboard, comparison, segmentStats, loading, error } = useSelector((state) => state.statistics);
   
   const [selectedCampaign, setSelectedCampaign] = useState('');
   const [selectedSegment, setSelectedSegment] = useState('');
   const [selectedEvent, setSelectedEvent] = useState('');
   const [periode, setPeriode] = useState('30j');
   const [activeTab, setActiveTab] = useState(0);
-  const [dashboardData, setDashboardData] = useState(null);
-  const [comparisonData, setComparisonData] = useState(null);
 
   useEffect(() => {
     dispatch(fetchCampaigns());
     dispatch(fetchSegments());
-    dispatch(fetchEvents());
-    fetchDashboardData();
-  }, [dispatch]);
+    dispatch(fetchDashboard(periode));
+  }, [dispatch, periode]);
 
   useEffect(() => {
     if (selectedCampaign) {
@@ -57,30 +51,16 @@ const Statistics = () => {
     }
   }, [dispatch, selectedCampaign]);
 
-  const fetchDashboardData = async () => {
-    try {
-      const response = await fetch(`/api/statistics/dashboard?periode=${periode}`);
-      const data = await response.json();
-      setDashboardData(data);
-    } catch (error) {
-      console.error('Erreur lors de la récupération du tableau de bord:', error);
+  useEffect(() => {
+    if (selectedSegment) {
+      dispatch(fetchSegmentStats(selectedSegment));
     }
-  };
-
-  const fetchComparisonData = async () => {
-    try {
-      const response = await fetch('/api/statistics/comparaison?periode1=30j&periode2=60j');
-      const data = await response.json();
-      setComparisonData(data);
-    } catch (error) {
-      console.error('Erreur lors de la récupération de la comparaison:', error);
-    }
-  };
+  }, [dispatch, selectedSegment]);
 
   const handleTabChange = (event, newValue) => {
     setActiveTab(newValue);
     if (newValue === 1) {
-      fetchComparisonData();
+      dispatch(fetchComparison({ periode1: '30j', periode2: '60j' }));
     }
   };
 
@@ -127,7 +107,7 @@ const Statistics = () => {
             label="Période"
             onChange={(e) => {
               setPeriode(e.target.value);
-              fetchDashboardData();
+              dispatch(fetchDashboard(e.target.value));
             }}
           >
             <MenuItem value="7j">7 jours</MenuItem>
@@ -142,12 +122,12 @@ const Statistics = () => {
         <Tab label="Vue d'ensemble" />
         <Tab label="Comparaisons" />
         <Tab label="Campagnes" />
-        <Tab label="Événements" />
+        
         <Tab label="Segments" />
       </Tabs>
 
       {/* Vue d'ensemble */}
-      {activeTab === 0 && dashboardData && (
+      {activeTab === 0 && dashboard && (
         <Box>
           {/* Métriques principales */}
           <Grid container spacing={3} mb={4}>
@@ -161,7 +141,7 @@ const Statistics = () => {
                         Campagnes
                       </Typography>
                       <Typography variant="h4">
-                        {dashboardData.metriques_globales.total_campagnes}
+                        {dashboard.metriques_globales.total_campagnes}
                       </Typography>
                     </Box>
                   </Box>
@@ -178,7 +158,7 @@ const Statistics = () => {
                         Emails envoyés
                       </Typography>
                       <Typography variant="h4">
-                        {dashboardData.metriques_globales.total_envois}
+                        {dashboard.metriques_globales.total_envois}
                       </Typography>
                     </Box>
                   </Box>
@@ -195,30 +175,14 @@ const Statistics = () => {
                         Contacts
                       </Typography>
                       <Typography variant="h4">
-                        {dashboardData.metriques_globales.total_contacts}
+                        {dashboard.metriques_globales.total_contacts}
                       </Typography>
                     </Box>
                   </Box>
                 </CardContent>
               </Card>
             </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Card>
-                <CardContent>
-                  <Box display="flex" alignItems="center">
-                    <EventIcon color="warning" sx={{ mr: 1 }} />
-                    <Box>
-                      <Typography color="textSecondary" gutterBottom>
-                        Événements
-                      </Typography>
-                      <Typography variant="h4">
-                        {dashboardData.metriques_globales.total_evenements}
-                      </Typography>
-                    </Box>
-                  </Box>
-                </CardContent>
-              </Card>
-            </Grid>
+            
           </Grid>
 
           {/* Performance email */}
@@ -231,12 +195,12 @@ const Statistics = () => {
                     <Box display="flex" justifyContent="space-between" mb={1}>
                       <Typography>Taux d'ouverture</Typography>
                       <Typography variant="h6" color="primary">
-                        {dashboardData.performance_email.taux_ouverture}%
+                        {dashboard.performance_email.taux_ouverture}%
                       </Typography>
                     </Box>
                     <LinearProgress 
                       variant="determinate" 
-                      value={dashboardData.performance_email.taux_ouverture} 
+                      value={dashboard.performance_email.taux_ouverture} 
                       sx={{ height: 8, borderRadius: 4 }}
                     />
                   </Box>
@@ -244,12 +208,12 @@ const Statistics = () => {
                     <Box display="flex" justifyContent="space-between" mb={1}>
                       <Typography>Taux de clic</Typography>
                       <Typography variant="h6" color="success">
-                        {dashboardData.performance_email.taux_clic}%
+                        {dashboard.performance_email.taux_clic}%
                       </Typography>
                     </Box>
                     <LinearProgress 
                       variant="determinate" 
-                      value={dashboardData.performance_email.taux_clic} 
+                      value={dashboard.performance_email.taux_clic} 
                       sx={{ height: 8, borderRadius: 4 }}
                     />
                   </Box>
@@ -263,7 +227,7 @@ const Statistics = () => {
                   <ResponsiveContainer width="100%" height={200}>
                     <PieChart>
                       <Pie
-                        data={dashboardData.repartition_campagnes.map((stat, index) => ({
+                        data={dashboard.repartition_campagnes.map((stat, index) => ({
                           name: `${stat.statut} (${stat.type})`,
                           value: stat.count
                         }))}
@@ -274,7 +238,7 @@ const Statistics = () => {
                         dataKey="value"
                         label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
                       >
-                        {dashboardData.repartition_campagnes.map((entry, index) => (
+                        {dashboard.repartition_campagnes.map((entry, index) => (
                           <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                         ))}
                       </Pie>
@@ -293,7 +257,7 @@ const Statistics = () => {
                 <CardHeader title="Performance des campagnes par statut" />
                 <CardContent>
                   <ResponsiveContainer width="100%" height={300}>
-                    <BarChart data={dashboardData.repartition_campagnes}>
+                    <BarChart data={dashboard.repartition_campagnes}>
                       <CartesianGrid strokeDasharray="3 3" />
                       <XAxis dataKey="statut" />
                       <YAxis />
@@ -311,7 +275,7 @@ const Statistics = () => {
                 <CardHeader title="Répartition des contacts" />
                 <CardContent>
                   <Box>
-                    {dashboardData.repartition_contacts.map((stat, index) => (
+                    {dashboard.repartition_contacts.map((stat, index) => (
                       <Box key={stat.type_client} mb={2}>
                         <Box display="flex" justifyContent="space-between" mb={1}>
                           <Typography variant="body2">
@@ -323,7 +287,7 @@ const Statistics = () => {
                         </Box>
                         <LinearProgress 
                           variant="determinate" 
-                          value={(stat.count / dashboardData.metriques_globales.total_contacts) * 100} 
+                          value={(stat.count / dashboard.metriques_globales.total_contacts) * 100} 
                           sx={{ height: 6, borderRadius: 3 }}
                         />
                       </Box>
@@ -337,7 +301,7 @@ const Statistics = () => {
       )}
 
       {/* Comparaisons */}
-      {activeTab === 1 && comparisonData && (
+      {activeTab === 1 && comparison && (
         <Box>
           <Typography variant="h5" mb={3}>Comparaison des performances</Typography>
           
@@ -347,13 +311,13 @@ const Statistics = () => {
                 <CardHeader title="Période récente" />
                 <CardContent>
                   <Typography variant="body2" color="textSecondary" mb={2}>
-                    {new Date(comparisonData.periode1.date_debut).toLocaleDateString()} - {new Date(comparisonData.periode1.date_fin).toLocaleDateString()}
+                    {new Date(comparison.periode1.date_debut).toLocaleDateString()} - {new Date(comparison.periode1.date_fin).toLocaleDateString()}
                   </Typography>
                   <Box>
-                    <Typography>Campagnes: {comparisonData.periode1.stats.campagnes}</Typography>
-                    <Typography>Emails: {comparisonData.periode1.stats.envois}</Typography>
-                    <Typography>Taux ouverture: {comparisonData.periode1.stats.taux_ouverture}%</Typography>
-                    <Typography>Taux clic: {comparisonData.periode1.stats.taux_clic}%</Typography>
+                    <Typography>Campagnes: {comparison.periode1.stats.campagnes}</Typography>
+                    <Typography>Emails: {comparison.periode1.stats.envois}</Typography>
+                    <Typography>Taux ouverture: {comparison.periode1.stats.taux_ouverture}%</Typography>
+                    <Typography>Taux clic: {comparison.periode1.stats.taux_clic}%</Typography>
                   </Box>
                 </CardContent>
               </Card>
@@ -363,13 +327,13 @@ const Statistics = () => {
                 <CardHeader title="Période précédente" />
                 <CardContent>
                   <Typography variant="body2" color="textSecondary" mb={2}>
-                    {new Date(comparisonData.periode2.date_debut).toLocaleDateString()} - {new Date(comparisonData.periode2.date_fin).toLocaleDateString()}
+                    {new Date(comparison.periode2.date_debut).toLocaleDateString()} - {new Date(comparison.periode2.date_fin).toLocaleDateString()}
                   </Typography>
                   <Box>
-                    <Typography>Campagnes: {comparisonData.periode2.stats.campagnes}</Typography>
-                    <Typography>Emails: {comparisonData.periode2.stats.envois}</Typography>
-                    <Typography>Taux ouverture: {comparisonData.periode2.stats.taux_ouverture}%</Typography>
-                    <Typography>Taux clic: {comparisonData.periode2.stats.taux_clic}%</Typography>
+                    <Typography>Campagnes: {comparison.periode2.stats.campagnes}</Typography>
+                    <Typography>Emails: {comparison.periode2.stats.envois}</Typography>
+                    <Typography>Taux ouverture: {comparison.periode2.stats.taux_ouverture}%</Typography>
+                    <Typography>Taux clic: {comparison.periode2.stats.taux_clic}%</Typography>
                   </Box>
                 </CardContent>
               </Card>
@@ -381,7 +345,7 @@ const Statistics = () => {
             <CardHeader title="Variations (%)" />
             <CardContent>
               <Grid container spacing={2}>
-                {Object.entries(comparisonData.variations).map(([key, value]) => (
+                {Object.entries(comparison.variations).map(([key, value]) => (
                   <Grid item xs={6} sm={3} key={key}>
                     <Box textAlign="center">
                       <Box display="flex" justifyContent="center" alignItems="center" mb={1}>
@@ -407,7 +371,7 @@ const Statistics = () => {
           <Card sx={{ mt: 3 }}>
             <CardHeader title="Analyse automatique" />
             <CardContent>
-              {comparisonData.analyse.map((analyse, index) => (
+              {comparison.analyse.map((analyse, index) => (
                 <Alert key={index} severity="info" sx={{ mb: 1 }}>
                   {analyse}
                 </Alert>
@@ -504,30 +468,10 @@ const Statistics = () => {
         </Box>
       )}
 
-      {/* Événements */}
-      {activeTab === 3 && (
-        <Box>
-          <Typography variant="h5" mb={3}>Statistiques des événements</Typography>
-          
-          <FormControl fullWidth sx={{ mb: 3 }}>
-            <InputLabel>Événement</InputLabel>
-            <Select 
-              value={selectedEvent} 
-              label="Événement" 
-              onChange={(e) => setSelectedEvent(e.target.value)}
-            >
-              {events.map((e) => (
-                <MenuItem key={e.id} value={e.id}>{e.titre}</MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-
-          {/* Ici vous pouvez ajouter les statistiques spécifiques à l'événement sélectionné */}
-        </Box>
-      )}
+      
 
       {/* Segments */}
-      {activeTab === 4 && (
+      {activeTab === 3 && (
         <Box>
           <Typography variant="h5" mb={3}>Statistiques par segment</Typography>
           
@@ -544,7 +488,84 @@ const Statistics = () => {
             </Select>
           </FormControl>
 
-          {/* Ici vous pouvez ajouter les statistiques spécifiques au segment sélectionné */}
+          {segmentStats && (
+            <Grid container spacing={3}>
+              <Grid item xs={12} md={6}>
+                <Card>
+                  <CardHeader title="Métriques du segment" />
+                  <CardContent>
+                    <Box>
+                      <Box display="flex" justifyContent="space-between" mb={2}>
+                        <Typography>Campagnes</Typography>
+                        <Typography variant="h6" color="primary">
+                          {segmentStats.statistiques.total_campagnes}
+                        </Typography>
+                      </Box>
+                      <Box display="flex" justifyContent="space-between" mb={2}>
+                        <Typography>Emails envoyés</Typography>
+                        <Typography variant="h6" color="success">
+                          {segmentStats.statistiques.total_envois}
+                        </Typography>
+                      </Box>
+                      <Box display="flex" justifyContent="space-between" mb={2}>
+                        <Typography>Ouverts</Typography>
+                        <Typography variant="h6" color="info">
+                          {segmentStats.statistiques.total_ouverts}
+                        </Typography>
+                      </Box>
+                      <Box display="flex" justifyContent="space-between" mb={2}>
+                        <Typography>Clics</Typography>
+                        <Typography variant="h6" color="warning">
+                          {segmentStats.statistiques.total_clics}
+                        </Typography>
+                      </Box>
+                      <Box display="flex" justifyContent="space-between">
+                        <Typography>Taux d'ouverture</Typography>
+                        <Typography variant="h6" color="primary">
+                          {segmentStats.statistiques.taux_ouverture}%
+                        </Typography>
+                      </Box>
+                      <Box display="flex" justifyContent="space-between">
+                        <Typography>Taux de clic</Typography>
+                        <Typography variant="h6" color="success">
+                          {segmentStats.statistiques.taux_clic}%
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <Card>
+                  <CardHeader title="Performance par campagne" />
+                  <CardContent>
+                    <TableContainer>
+                      <Table size="small">
+                        <TableHead>
+                          <TableRow>
+                            <TableCell>Campagne</TableCell>
+                            <TableCell align="right">Envoyés</TableCell>
+                            <TableCell align="right">Ouverts</TableCell>
+                            <TableCell align="right">Clics</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {segmentStats.performance_par_campagne.map((campagne) => (
+                            <TableRow key={campagne.id}>
+                              <TableCell>{campagne.titre}</TableCell>
+                              <TableCell align="right">{campagne.nb_envoyes}</TableCell>
+                              <TableCell align="right">{campagne.nb_ouverts}</TableCell>
+                              <TableCell align="right">{campagne.nb_clics}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  </CardContent>
+                </Card>
+              </Grid>
+            </Grid>
+          )}
         </Box>
       )}
     </Box>

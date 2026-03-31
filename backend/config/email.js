@@ -7,8 +7,8 @@ module.exports = {
     port: process.env.SMTP_PORT || 587,
     secure: false, // true pour 465, false pour autres ports
     auth: {
-      user: process.env.SMTP_USER || 'kokoi12345669@gmail.com',
-      pass: process.env.SMTP_PASS || 'isps wagf afum attt'
+      user: process.env.SMTP_USER || '',
+      pass: process.env.SMTP_PASS || ''
 
     },
     tls: {

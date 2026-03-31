@@ -1,5 +1,5 @@
 const { Utilisateur } = require('../models');
-const bcrypt = require('bcrypt');
+const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const config = require('../config-temp');
 const emailService = require('../services/emailService');
@@ -32,7 +32,7 @@ function isBlocked(ip) {
 
 function signAccess(user) {
   const secret = process.env.JWT_SECRET || (config && config.jwt && config.jwt.secret);
-  return jwt.sign({ id: user.id, email: user.email, role: user.role }, secret, { expiresIn: '1h' });
+  return jwt.sign({ id: user.id, email: user.email, role: user.role }, secret, { expiresIn: '24h' });
 }
 function signRefresh(user) {
   const secret = process.env.JWT_REFRESH_SECRET || (config && config.jwt && config.jwt.refreshSecret) || (process.env.JWT_SECRET || (config && config.jwt && config.jwt.secret));

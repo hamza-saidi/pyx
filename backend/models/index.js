@@ -23,6 +23,13 @@ const sequelize = new Sequelize(
     port: databasePort,
     dialect: 'mysql',
     logging: false,
+    dialectOptions: {
+      charset: 'utf8mb4'
+    },
+    define: {
+      charset: 'utf8mb4',
+      collate: 'utf8mb4_general_ci'
+    },
     // Conservative pool to avoid local MySQL resets
     pool: {
       max: 5,

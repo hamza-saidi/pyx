@@ -82,6 +82,15 @@ export const fetchCampaignStatsLight = createAsyncThunk('campaigns/fetchStatsLig
   }
 });
 
+export const duplicateCampaign = createAsyncThunk('campaigns/duplicate', async ({ id, nouveau_titre }, thunkAPI) => {
+  try {
+    const res = await axios.post(`/campagnes/${id}/dupliquer`, { nouveau_titre });
+    return res.data; // { message, campagne }
+  } catch (err) {
+    return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur duplication campagne');
+  }
+});
+
 const campaignsSlice = createSlice({
   name: 'campaigns',
   initialState: {
@@ -160,6 +169,13 @@ const campaignsSlice = createSlice({
           clics: data?.stats_en_temps_reel?.clics || 0,
           statut: data?.campagne?.statut || 'brouillon',
         };
+      })
+      .addCase(duplicateCampaign.fulfilled, (state, action) => {
+        // Ajouter la campagne dupliquée au début de la liste
+        if (action.payload?.campagne) {
+          state.items.unshift(action.payload.campagne);
+          state.total += 1;
+        }
       });
   },
 });

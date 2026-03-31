@@ -2,7 +2,9 @@ const { Segment, Contact, Tag, CampagneEmail } = require('../models');
 const { Op } = require('sequelize');
 
 // Construit la requête Sequelize (where, include) à partir des critères
+// Construit la requête Sequelize (where, include) à partir des critères
 function buildContactQueryFromCriteria(rawCriteres, helpers = {}) {
+  const { sequelize } = require('../models');
   const normalizeGender = (value) => {
     if (value === undefined || value === null) return null;
     const v = String(value).trim().toLowerCase();
@@ -12,27 +14,72 @@ function buildContactQueryFromCriteria(rawCriteres, helpers = {}) {
     if (females.has(v)) return { __normalized: 'Femme' };
     return null;
   };
-  const { tagsByIds } = helpers;
-  // Supporter critères pouvant être stringifié en JSON
+  
   let criteres = rawCriteres;
-  if (typeof criteres === 'string') {
-    try { criteres = JSON.parse(criteres); } catch { criteres = {}; }
+  // Robustly handle stringified or double-stringified JSON
+  while (typeof criteres === 'string' && criteres.trim() !== '') {
+    try { 
+      const parsed = JSON.parse(criteres); 
+      if (parsed === null || typeof parsed !== 'object') break;
+      criteres = parsed;
+    } catch { break; }
   }
 
-  const where = {};
+  const whereConditions = [];
   const include = [];
 
   if (!criteres || typeof criteres !== 'object') {
-    return { where, include };
+    return { where: {}, include };
   }
 
-  // Normalisations de valeurs usuelles
-  if (criteres.sexe) {
+  // 1. Advanced filterRules (the new systematic way)
+  if (criteres.filterRules && Array.isArray(criteres.filterRules)) {
+    const ruleConditions = [];
+    for (const rule of criteres.filterRules) {
+      const { field, operator, value } = rule;
+      if (!field || !operator) continue;
+      let cond = null;
+
+      if (field === 'tags') {
+        const ids = Array.isArray(value) ? value : String(value).split(',').map(Number).filter(Boolean);
+        if (ids.length > 0) {
+          const subquery = `(SELECT ct.contact_id FROM contact_tag ct WHERE ct.tag_id IN (${ids.join(',')}))`;
+          cond = { id: { [operator === 'excludes' ? Op.notIn : Op.in]: sequelize.literal(subquery) } };
+        }
+      } else if (field === 'actif') {
+         const b = value === 'true' || value === true;
+         cond = { actif: operator === 'is' ? b : !b };
+      } else if (field === 'sexe') {
+        const norm = normalizeGender(value);
+        const val = norm ? norm.__normalized : value;
+        if (val === 'Homme') {
+          cond = { sexe: { [operator === 'is_not' ? Op.notIn : Op.in]: ['Homme', 'H', 'M', 'Male', 'Masculin'] } };
+        } else if (val === 'Femme') {
+          cond = { sexe: { [operator === 'is_not' ? Op.notIn : Op.in]: ['Femme', 'F', 'Female', 'Feminin', 'Féminin'] } };
+        } else {
+          cond = { sexe: { [operator === 'is_not' ? Op.not : Op.eq]: val } };
+        }
+      } else {
+        const op = operator === 'contains' ? Op.like : (operator === 'is_not' ? Op.not : Op.eq);
+        const val = operator === 'contains' ? `%${value}%` : value;
+        cond = { [field]: { [op]: val } };
+      }
+      if (cond) ruleConditions.push(cond);
+    }
+
+    if (ruleConditions.length > 0) {
+      const matchOp = criteres.filterMatch === 'any' ? Op.or : Op.and;
+      whereConditions.push({ [matchOp]: ruleConditions });
+    }
+  }
+
+  // 2. Legacy/Direct criteria (backwards compatibility)
+  const legacyWhere = {};
+  
+  // Normalisations
+  if (criteres.sexe && !criteres.filterRules) {
     const norm = normalizeGender(criteres.sexe);
     if (norm) criteres.sexe = norm;
-    else if (String(criteres.sexe).trim().toLowerCase() === 'autre' || String(criteres.sexe).trim().toLowerCase() === 'other') {
-      criteres.sexe = { __normalized: 'Autre' };
-    }
   }
   if (typeof criteres.actif === 'string') {
     const v = criteres.actif.toLowerCase();
@@ -40,55 +87,69 @@ function buildContactQueryFromCriteria(rawCriteres, helpers = {}) {
     if (['non', 'false', '0'].includes(v)) criteres.actif = false;
   }
 
-  // Egalités directes
-  const equalityKeys = [
-    'type_client', 'ville', 'sexe', 'nationalite', 'actif',
-    'category_id', 'distribution_id', 'statut', 'source'
-  ];
+  const equalityKeys = ['type_client', 'ville', 'sexe', 'nationalite', 'actif', 'category_id', 'distribution_id'];
   equalityKeys.forEach((key) => {
+    // Skip if already handled by filterRules to avoid double filtering
+    if (criteres.filterRules && criteres.filterRules.some(r => r.field === key)) return;
+
     const value = criteres[key];
     if (Array.isArray(value)) {
-      if (value.length > 0) {
-        where[key] = { [Op.in]: value };
-      }
+      if (value.length > 0) legacyWhere[key] = { [Op.in]: value };
       return;
     }
-    // Support mapping for sexe variants
     if (value && typeof value === 'object' && value.__normalized) {
       const normalized = value.__normalized;
-      if (normalized === 'Homme') {
-        where[key] = { [Op.in]: ['Homme', 'H', 'M', 'Male', 'Masculin'] };
-      } else if (normalized === 'Femme') {
-        where[key] = { [Op.in]: ['Femme', 'F', 'Female', 'Feminin', 'Féminin'] };
-      } else {
-        where[key] = normalized;
-      }
+      if (normalized === 'Homme') legacyWhere[key] = { [Op.in]: ['Homme', 'H', 'M', 'Male', 'Masculin'] };
+      else if (normalized === 'Femme') legacyWhere[key] = { [Op.in]: ['Femme', 'F', 'Female', 'Feminin', 'Féminin'] };
+      else legacyWhere[key] = normalized;
       return;
     }
     if (value !== '' && value !== null && value !== undefined) {
-      where[key] = typeof value === 'string' ? value.trim() : value;
+      legacyWhere[key] = typeof value === 'string' ? value.trim() : value;
     }
   });
 
-  // Plage de handicap
+  if (criteres.search) {
+    const s = String(criteres.search).trim();
+    if (s) {
+      whereConditions.push({
+        [Op.or]: [
+          { nom: { [Op.like]: `%${s}%` } },
+          { prenom: { [Op.like]: `%${s}%` } },
+          { email: { [Op.like]: `%${s}%` } },
+          { ville: { [Op.like]: `%${s}%` } },
+          { home_club: { [Op.like]: `%${s}%` } },
+        ]
+      });
+    }
+  }
+
   if (criteres.handicap_min !== '' && criteres.handicap_min !== undefined && criteres.handicap_min !== null) {
-    where.handicap = { ...(where.handicap || {}), [Op.gte]: Number(criteres.handicap_min) };
+    legacyWhere.handicap = { ...(legacyWhere.handicap || {}), [Op.gte]: Number(criteres.handicap_min) };
   }
   if (criteres.handicap_max !== '' && criteres.handicap_max !== undefined && criteres.handicap_max !== null) {
-    where.handicap = { ...(where.handicap || {}), [Op.lte]: Number(criteres.handicap_max) };
+    legacyWhere.handicap = { ...(legacyWhere.handicap || {}), [Op.lte]: Number(criteres.handicap_max) };
   }
 
-  // Tags (au moins un des tags)
-  if (Array.isArray(criteres.tag_ids) && criteres.tag_ids.length > 0) {
-    include.push({
-      model: Tag,
-      as: 'tags',
-      where: { id: criteres.tag_ids },
-      through: { attributes: [] },
-      required: true
-    });
+  if (Object.keys(legacyWhere).length > 0) {
+    whereConditions.push(legacyWhere);
   }
 
+  // 3. Tags (legacy/direct) - Only if not in filterRules
+  if (!criteres.filterRules || !criteres.filterRules.some(r => r.field === 'tags')) {
+    if (Array.isArray(criteres.tag_ids) && criteres.tag_ids.length > 0) {
+      const ids = criteres.tag_ids.map(Number).filter(Boolean);
+      if (ids.length > 0) {
+        whereConditions.push({
+          id: {
+            [Op.in]: sequelize.literal(`(SELECT contact_id FROM contact_tag WHERE tag_id IN (${ids.join(',')}))`)
+          }
+        });
+      }
+    }
+  }
+
+  const where = whereConditions.length > 0 ? { [Op.and]: whereConditions } : {};
   return { where, include };
 }
 
@@ -209,3 +270,5 @@ exports.previewCount = async (req, res) => {
     res.status(400).json({ message: err.message });
   }
 };
+
+exports.buildContactQueryFromCriteria = buildContactQueryFromCriteria;

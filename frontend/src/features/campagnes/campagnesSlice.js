@@ -1,15 +1,14 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
-import axios from 'axios';
+import axios from '../../api/axios';
 
-// Configuration de base pour axios
-const API_URL = 'http://localhost:5000/api/campagnes';
+// Utiliser l'instance axios configurée qui gère automatiquement l'URL de base
+const API_BASE = '/campagnes';
 
 // Thunks asynchrones
 export const fetchCampagnes = createAsyncThunk(
   'campagnes/fetchCampagnes',
   async ({ page = 1, limit = 10, statut, type, search } = {}, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
       const params = new URLSearchParams();
       if (page) params.append('page', page);
       if (limit) params.append('limit', limit);
@@ -17,9 +16,7 @@ export const fetchCampagnes = createAsyncThunk(
       if (type) params.append('type', type);
       if (search) params.append('search', search);
 
-      const response = await axios.get(`${API_URL}?${params}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.get(`${API_BASE}?${params}`);
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors du chargement des campagnes');
@@ -31,10 +28,7 @@ export const fetchCampagneById = createAsyncThunk(
   'campagnes/fetchCampagneById',
   async (id, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${API_URL}/${id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.get(`${API_BASE}/${id}`);
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors du chargement de la campagne');
@@ -46,10 +40,7 @@ export const createCampagne = createAsyncThunk(
   'campagnes/createCampagne',
   async (campagneData, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(API_URL, campagneData, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.post(API_BASE, campagneData);
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors de la création de la campagne');
@@ -61,10 +52,7 @@ export const updateCampagne = createAsyncThunk(
   'campagnes/updateCampagne',
   async ({ id, campagneData }, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.put(`${API_URL}/${id}`, campagneData, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.put(`${API_BASE}/${id}`, campagneData);
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors de la mise à jour de la campagne');
@@ -76,10 +64,7 @@ export const deleteCampagne = createAsyncThunk(
   'campagnes/deleteCampagne',
   async (id, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/${id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.delete(`${API_BASE}/${id}`);
       return id;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors de la suppression de la campagne');
@@ -91,10 +76,7 @@ export const programmerCampagne = createAsyncThunk(
   'campagnes/programmerCampagne',
   async ({ id, date_programmation }, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${API_URL}/${id}/programmer`, { date_programmation }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.post(`${API_BASE}/${id}/programmer`, { date_programmation });
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors de la programmation de la campagne');
@@ -106,10 +88,7 @@ export const annulerCampagne = createAsyncThunk(
   'campagnes/annulerCampagne',
   async (id, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${API_URL}/${id}/annuler`, {}, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.post(`${API_BASE}/${id}/annuler`, {});
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors de l\'annulation de la campagne');
@@ -121,10 +100,7 @@ export const calculerDestinataires = createAsyncThunk(
   'campagnes/calculerDestinataires',
   async (criteria, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.post(`${API_URL}/calculer-destinataires`, criteria, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.post(`${API_BASE}/calculer-destinataires`, criteria);
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors du calcul des destinataires');
@@ -136,13 +112,22 @@ export const fetchStatistiques = createAsyncThunk(
   'campagnes/fetchStatistiques',
   async (id, { rejectWithValue }) => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${API_URL}/${id}/statistiques`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await axios.get(`${API_BASE}/${id}/statistiques`);
       return response.data;
     } catch (error) {
       return rejectWithValue(error.response?.data?.message || 'Erreur lors du chargement des statistiques');
+    }
+  }
+);
+
+export const duplicateCampagne = createAsyncThunk(
+  'campagnes/duplicateCampagne',
+  async ({ id, nouveau_titre }, { rejectWithValue }) => {
+    try {
+      const response = await axios.post(`${API_BASE}/${id}/dupliquer`, { nouveau_titre });
+      return response.data;
+    } catch (error) {
+      return rejectWithValue(error.response?.data?.message || 'Erreur lors de la duplication de la campagne');
     }
   }
 );
@@ -322,6 +307,24 @@ const campagnesSlice = createSlice({
         state.statistiques = action.payload;
       })
       .addCase(fetchStatistiques.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload;
+      })
+      
+      // duplicateCampagne
+      .addCase(duplicateCampagne.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+      .addCase(duplicateCampagne.fulfilled, (state, action) => {
+        state.loading = false;
+        // Ajouter la campagne dupliquée au début de la liste
+        if (action.payload?.campagne) {
+          state.items.unshift(action.payload.campagne);
+          state.total += 1;
+        }
+      })
+      .addCase(duplicateCampagne.rejected, (state, action) => {
         state.loading = false;
         state.error = action.payload;
       });

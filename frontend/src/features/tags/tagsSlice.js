@@ -37,12 +37,35 @@ export const deleteTag = createAsyncThunk('tags/delete', async (id, thunkAPI) =>
   }
 });
 
+export const fetchTagsWithCounts = createAsyncThunk('tags/fetchWithCounts', async (_, thunkAPI) => {
+  try {
+    const res = await axios.get('/tags/cloud/metrics');
+    return res.data;
+  } catch (err) {
+    return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur chargement métriques tags');
+  }
+});
+
+export const mergeTags = createAsyncThunk('tags/merge', async ({ sourceIds, targetId }, thunkAPI) => {
+  try {
+    const res = await axios.post('/tags/merge', { sourceIds, targetId });
+    // Refresh all data after merge
+    thunkAPI.dispatch(fetchTags());
+    thunkAPI.dispatch(fetchTagsWithCounts());
+    return res.data;
+  } catch (err) {
+    return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur fusion tags');
+  }
+});
+
 const tagsSlice = createSlice({
   name: 'tags',
   initialState: {
     items: [],
     loading: false,
     error: null,
+    tagsWithCounts: [],
+    countsLoading: false,
   },
   reducers: {},
   extraReducers: (builder) => {
@@ -68,6 +91,16 @@ const tagsSlice = createSlice({
       })
       .addCase(deleteTag.fulfilled, (state, action) => {
         state.items = state.items.filter((t) => t.id !== action.payload);
+      })
+      .addCase(fetchTagsWithCounts.pending, (state) => {
+        state.countsLoading = true;
+      })
+      .addCase(fetchTagsWithCounts.fulfilled, (state, action) => {
+        state.countsLoading = false;
+        state.tagsWithCounts = action.payload;
+      })
+      .addCase(fetchTagsWithCounts.rejected, (state) => {
+        state.countsLoading = false;
       });
   },
 });

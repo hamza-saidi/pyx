@@ -92,6 +92,11 @@ SMTP_FROM=noreply@golfclub.com
 NODE_ENV=development
 PORT=5000
 FRONTEND_URL=http://localhost:3000
+
+# IMPORTANT (liens dans les emails)
+# URL publique du backend utilisée pour générer les liens de tracking (clics/ouvertures).
+# En production, elle doit pointer vers votre domaine accessible publiquement (pas localhost).
+PUBLIC_BASE_URL=http://localhost:5000
 ```
 
 ### 4. Configuration SMTP

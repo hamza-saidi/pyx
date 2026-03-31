@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import countries from "i18n-iso-countries";
 import frLocale from "i18n-iso-countries/langs/fr.json";
@@ -13,15 +14,17 @@ import {
   removeTagFromContact,
 } from '../features/contacts/contactsSlice';
 import {
-  Box, Typography, Button, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, TextField, CircularProgress, Tooltip, alpha
+  Box, Typography, Button, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, IconButton, Dialog, DialogTitle, DialogContent, DialogActions, TextField, CircularProgress, Tooltip, alpha, Checkbox, InputAdornment, Tabs, Tab, Slide, Popover, List, ListItemIcon as MuiListItemIcon, ListItemText as MuiListItemText, Accordion, AccordionSummary, AccordionDetails, Collapse
 } from '@mui/material';
 import Autocomplete from '@mui/material/Autocomplete';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
 import BlockIcon from '@mui/icons-material/Block';
 import AddIcon from '@mui/icons-material/Add';
-import { fetchTags } from '../features/tags/tagsSlice';
-import { fetchSegments } from '../features/segments/segmentsSlice';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
+import { fetchTags, addTag } from '../features/tags/tagsSlice';
+import { fetchSegments, addSegment, updateSegment } from '../features/segments/segmentsSlice';
 import { fetchCategories } from '../features/categories/categoriesSlice';
 import { fetchDistributions } from '../features/distributions/distributionsSlice';
 import Chip from '@mui/material/Chip';
@@ -33,12 +36,24 @@ import FormControlLabel from '@mui/material/FormControlLabel';
 import { useTheme } from '@mui/material/styles';
 import InputBase from '@mui/material/InputBase';
 import SearchIcon from '@mui/icons-material/Search';
+import PeopleIcon from '@mui/icons-material/People';
+import TuneIcon from '@mui/icons-material/Tune';
+import LabelIcon from '@mui/icons-material/Label';
+import GroupWorkIcon from '@mui/icons-material/GroupWork';
+// CheckCircleOutlineIcon removed from filters header
+// import BlockIcon from '@mui/icons-material/Block';
 import EnhancedPagination from '../components/EnhancedPagination';
 import LoadingOverlay from '../components/LoadingOverlay';
 import FileUploadIcon from '@mui/icons-material/FileUpload';
 import FileDownloadIcon from '@mui/icons-material/FileDownload';
 import DownloadIcon from '@mui/icons-material/Download';
 import ClearIcon from '@mui/icons-material/Clear';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
+import MailOutlineIcon from '@mui/icons-material/MailOutline';
+import SellIcon from '@mui/icons-material/Sell';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import ExpandLessIcon from '@mui/icons-material/ExpandLess';
+import axios from '../api/axios';
 
 countries.registerLocale(frLocale);
 
@@ -69,6 +84,44 @@ const emptyContact = {
   tags_id: []
 };
 
+// Deterministic color by name for Chips
+const CHIP_COLORS = [
+  '#1976d2', // blue
+  '#9c27b0', // purple
+  '#2e7d32', // green
+  '#d32f2f', // red
+  '#ed6c02', // orange
+  '#00897b', // teal
+  '#6d4c41', // brown
+  '#455a64', // blue grey
+  '#512da8', // deep purple
+  '#c2185b', // pink
+];
+function getChipStyleByName(name) {
+  const key = String(name || '').trim();
+  if (!key) return { bgcolor: alpha('#9aa0a6', 0.18), color: '#374151', borderColor: alpha('#9aa0a6', 0.28) };
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = ((hash << 5) - hash) + key.charCodeAt(i);
+  const idx = Math.abs(hash) % CHIP_COLORS.length;
+  const base = CHIP_COLORS[idx];
+  return {
+    bgcolor: alpha(base, 0.18),
+    color: base,
+    borderColor: alpha(base, 0.35)
+  };
+}
+
+const downloadBlob = (blob, filename) => {
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+};
+
 const Contacts = () => {
   const dispatch = useDispatch();
   const { items, loading, error, total } = useSelector((state) => state.contacts);
@@ -79,13 +132,49 @@ const Contacts = () => {
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState(null);
   const [form, setForm] = useState(emptyContact);
-  const [filterTag, setFilterTag] = useState('');
-  const [filterSegment, setFilterSegment] = useState('');
-  const [filterCategory, setFilterCategory] = useState('');
-  const [filterDistribution, setFilterDistribution] = useState('');
+  const [filterTags, setFilterTags] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    const t = p.get('tagIds') || p.get('tagId');
+    return t ? t.split(',').map(Number).filter(Boolean) : [];
+  });
+  const [filterSegments, setFilterSegments] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    const s = p.get('segmentIds') || p.get('segmentId');
+    return s ? s.split(',').map(Number).filter(Boolean) : [];
+  });
+  const [filterCategories, setFilterCategories] = useState([]);
+  const [filterDistributions, setFilterDistributions] = useState([]);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterActive, setFilterActive] = useState('');
+  const [filtersExpanded, setFiltersExpanded] = useState(true);
+  
+  // Advanced Mailchimp-Style Filtering
+  const [filterMatch, setFilterMatch] = useState('all'); // 'all' or 'any'
+  // Rules structure: { id, field, operator, value }
+  const [filterRules, setFilterRules] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    const initialRules = [];
+    const t = p.get('tagIds') || p.get('tagId');
+    if (t) {
+      initialRules.push({
+        id: 'init-tags',
+        field: 'tags',
+        operator: 'includes',
+        value: t.split(',').map(Number).filter(Boolean)
+      });
+    }
+    const s = p.get('segmentIds') || p.get('segmentId');
+    if (s) {
+      initialRules.push({
+        id: 'init-segments',
+        field: 'segments',
+        operator: 'is',
+        value: s.split(',').map(Number).filter(Boolean)
+      });
+    }
+    return initialRules;
+  });
   const theme = useTheme();
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -93,18 +182,64 @@ const Contacts = () => {
   const [sortOrder, setSortOrder] = useState('DESC');
   const fileInputRef = useRef(null);
   const [addingTagForId, setAddingTagForId] = useState(null);
+  const [tagAnchor, setTagAnchor] = useState(null);
   const [tagInput, setTagInput] = useState('');
   const [confirmDelete, setConfirmDelete] = useState({ open: false, id: null, error: '' });
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [bulkTagAnchor, setBulkTagAnchor] = useState(null);
+  const [bulkTagId, setBulkTagId] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importForm, setImportForm] = useState({ file: null, batchTagIds: [], updateExisting: false });
+
+  // URL parameter sync (only for updates, initial state handled in useState)
+  useEffect(() => {
+    // Current state is initialized from URL. This hook could handle dynamically 
+    // changing URL params without full page reloads if needed.
+  }, [location.search]);
+
+  const tableContainerRef = useRef(null);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [showObsoleteOnly, setShowObsoleteOnly] = useState(false);
+  const [obsoleteItems, setObsoleteItems] = useState([]);
   
   const totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
 
-  useEffect(() => { dispatch(fetchTags()); dispatch(fetchSegments()); dispatch(fetchCategories()); dispatch(fetchDistributions()); }, [dispatch]);
+  // Sorted lists for filters (alphabetical by nom)
+  const sortedTags = useMemo(() => ([...(tags || [])]).sort((a, b) => (a?.nom || '').localeCompare(b?.nom || '', 'fr', { sensitivity: 'base' })), [tags]);
+  const sortedCategories = useMemo(() => ([...(categories || [])]).sort((a, b) => (a?.nom || '').localeCompare(b?.nom || '', 'fr', { sensitivity: 'base' })), [categories]);
+  const sortedDistributions = useMemo(() => ([...(distributions || [])]).sort((a, b) => (a?.nom || '').localeCompare(b?.nom || '', 'fr', { sensitivity: 'base' })), [distributions]);
+
+  useEffect(() => { 
+    dispatch(fetchTags()); 
+    dispatch(fetchSegments()); 
+    dispatch(fetchCategories()); 
+    dispatch(fetchDistributions()); 
+  }, [dispatch]);
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch((search || '').trim()), 350);
     return () => clearTimeout(t);
   }, [search]);
   useEffect(() => { setCurrentPage(1); }, [debouncedSearch]);
-  useEffect(() => { dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, categoryId: filterCategory || '', distributionId: filterDistribution || '', tagIds: filterTag || '', segmentIds: filterSegment || '', sort: sortBy, order: sortOrder })); }, [dispatch, currentPage, pageSize, debouncedSearch, filterCategory, filterDistribution, filterTag, filterSegment, sortBy, sortOrder]);
+  useEffect(() => {
+    const tagIds = (filterTags || []).join(',');
+    const segmentIds = (filterSegments || []).join(',');
+    const actif = filterActive;
+    const rulesJson = JSON.stringify(filterRules);
+    console.log('[DEBUG] Calling fetchContacts with:', { tagIds, segmentIds, filterRules: rulesJson });
+    dispatch(fetchContacts({ 
+      page: currentPage, 
+      limit: pageSize, 
+      search: debouncedSearch, 
+      tagIds, 
+      segmentIds, 
+      actif, 
+      sort: sortBy, 
+      order: sortOrder,
+      filterMatch,
+      filterRules: rulesJson
+    }));
+  }, [dispatch, currentPage, pageSize, debouncedSearch, filterTags, filterSegments, filterActive, sortBy, sortOrder, filterMatch, filterRules]);
 
   const [emailError, setEmailError] = useState('');
 
@@ -163,14 +298,15 @@ const Contacts = () => {
       date_naissance: form.date_naissance || null,
       nationalite: form.nationalite,
       type_client: form.type_client,
-      entreprise: form.type_client === 'entreprise' ? form.entreprise : '',
       adresse: form.adresse,
       code_postal: form.code_postal,
       // source removed
       // statut removed; keep contact active by default on create, or preserve existing when editing
       actif: edit ? undefined : true,
       category_id: form.category_id || null,
-      distribution_id: form.distribution_id || null
+      distribution_id: form.distribution_id || null,
+      tags_id: form.tags_id || [],
+      entreprise: form.type_client === 'entreprise' ? form.entreprise : ''
     };
     // Remove undefined keys to avoid overwriting on edit
     const cleanPayload = Object.fromEntries(Object.entries(payload).filter(([, v]) => v !== undefined));
@@ -183,21 +319,8 @@ const Contacts = () => {
           }
           return;
         }
-        const currentTagIds = new Set((edit.tags || []).map(t => t.id));
-        const desiredTagIds = new Set(form.tags_id || []);
-        for (const tagId of currentTagIds) {
-          if (!desiredTagIds.has(tagId)) {
-            await dispatch(removeTagFromContact({ contactId: edit.id, tagId }));
-          }
-        }
-        for (const tagId of desiredTagIds) {
-          if (!currentTagIds.has(tagId)) {
-            const tagName = (tags.find(t => t.id === tagId)?.nom) || '';
-            await dispatch(addTagToContact({ contactId: edit.id, tagId, tagName }));
-          }
-        }
         // Refresh list to get server-expanded associations
-        await dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, categoryId: filterCategory || '', distributionId: filterDistribution || '', tagIds: filterTag || '', segmentIds: filterSegment || '' }));
+        await dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, tagIds: (filterTags||[]).join(','), segmentIds: (filterSegments||[]).join(','), actif: filterActive }));
       } else {
         const action = await dispatch(addContact(cleanPayload));
         if (action.error) {
@@ -206,15 +329,8 @@ const Contacts = () => {
           }
           return;
         }
-        const created = action.payload;
-        if (created && created.id && (form.tags_id || []).length) {
-          for (const tagId of form.tags_id) {
-            const tagName = (tags.find(t => t.id === tagId)?.nom) || '';
-            await dispatch(addTagToContact({ contactId: created.id, tagId, tagName }));
-          }
-        }
         // Refresh list to include the new contact and associations
-        await dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, categoryId: filterCategory || '', distributionId: filterDistribution || '', tagIds: filterTag || '', segmentIds: filterSegment || '' }));
+        await dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, tagIds: (filterTags||[]).join(','), segmentIds: (filterSegments||[]).join(','), actif: filterActive }));
       }
       setOpen(false);
     } catch (err) {
@@ -228,75 +344,67 @@ const Contacts = () => {
       return;
     }
     // refresh current page to reflect deletion
-    dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, categoryId: filterCategory || '', distributionId: filterDistribution || '', tagIds: filterTag || '', segmentIds: filterSegment || '', sort: sortBy, order: sortOrder }));
+    dispatch(fetchContacts({ page: currentPage, limit: pageSize, search: debouncedSearch, tagIds: (filterTags || []).join(','), segmentIds: (filterSegments || []).join(','), actif: filterActive, sort: sortBy, order: sortOrder }));
   };
   const handleDisable = (id) => dispatch(disableContact(id));
   const handleEnable = (id) => dispatch(enableContact(id));
   const handlePageChange = (newPage) => { setCurrentPage(newPage); };
   
-  // Import/Export handlers
-  const handleImport = async (event) => {
-    const file = event.target.files && event.target.files[0];
-    if (!file) return;
+  const [importLoading, setImportLoading] = useState(false);
+  const handleImportSubmit = async () => {
+    if (!importForm.file) return;
+    setImportLoading(true);
     try {
       const formData = new FormData();
-      formData.append('file', file);
-      const res = await fetch('http://localhost:5000/api/contacts/import', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` },
-        body: formData
+      formData.append('file', importForm.file);
+      formData.append('batchTagIds', importForm.batchTagIds.join(','));
+      formData.append('updateExisting', importForm.updateExisting);
+      
+      await axios.post('/contacts/import', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || 'Import échoué');
-      }
-      // refresh first page
+      setImportOpen(false);
+      setImportForm({ file: null, batchTagIds: [], updateExisting: false });
       setCurrentPage(1);
-      dispatch(fetchContacts({ page: 1, limit: pageSize, search: debouncedSearch }));
+      dispatch(fetchContacts({ page: 1, limit: pageSize }));
     } catch (e) {
       console.error('Import error:', e);
+      alert('Error importing contacts: ' + (e.response?.data?.message || e.message));
     } finally {
-      if (event.target) event.target.value = '';
+      setImportLoading(false);
     }
   };
 
+  const handleImportFileChange = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) setImportForm({ ...importForm, file });
+  };
+
   const handleExport = async (format) => {
-    const params = new URLSearchParams();
-    if (debouncedSearch) params.append('search', debouncedSearch);
-    if (filterCategory) params.append('categoryId', filterCategory);
-    if (filterDistribution) params.append('distributionId', filterDistribution);
-    if (filterTag) params.append('tagIds', filterTag);
-    if (filterSegment) params.append('segmentIds', filterSegment);
+    const params = {};
+    if (debouncedSearch) params.search = debouncedSearch;
+    if ((filterTags||[]).length) params.tagIds = (filterTags||[]).join(',');
+    if (filterSegment) params.segmentIds = filterSegment;
+    if (filterActive !== '') params.actif = filterActive;
     const isExcel = format === 'excel';
-    const url = `http://localhost:5000/api/contacts/export/${isExcel ? 'excel' : 'csv'}?${params.toString()}`;
     try {
-      const res = await fetch(url, { headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` } });
-      if (!res.ok) throw new Error('Export échoué');
-      const blob = await res.blob();
-      const dl = document.createElement('a');
-      dl.href = window.URL.createObjectURL(blob);
-      dl.download = isExcel ? 'contacts.xlsx' : 'contacts.csv';
-      document.body.appendChild(dl);
-      dl.click();
-      document.body.removeChild(dl);
-      window.URL.revokeObjectURL(dl.href);
+      const res = await axios.get(`/contacts/export/${isExcel ? 'excel' : 'csv'}`, {
+        params,
+        responseType: 'blob',
+      });
+      downloadBlob(res.data, isExcel ? 'contacts.xlsx' : 'contacts.csv');
     } catch (e) {
       console.error('Export error:', e);
     }
   };
 
-  const handleDownloadTemplate = async () => {
+  const handleDownloadTemplate = async (minimal = false) => {
     try {
-      const res = await fetch('http://localhost:5000/api/contacts/export/template', { headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` } });
-      if (!res.ok) throw new Error('Téléchargement du template échoué');
-      const blob = await res.blob();
-      const dl = document.createElement('a');
-      dl.href = window.URL.createObjectURL(blob);
-      dl.download = 'template_contacts.xlsx';
-      document.body.appendChild(dl);
-      dl.click();
-      document.body.removeChild(dl);
-      window.URL.revokeObjectURL(dl.href);
+      const res = await axios.get('/contacts/export/template', { 
+        params: { minimal },
+        responseType: 'blob' 
+      });
+      downloadBlob(res.data, minimal ? 'template_minimal.xlsx' : 'template_contacts.xlsx');
     } catch (e) {
       console.error('Template error:', e);
     }
@@ -314,360 +422,373 @@ const Contacts = () => {
     }
   };
 
-  // Filtrage côté UI uniquement pour les filtres non supportés côté serveur
-  const filteredItems = items.filter(c => {
-    // Filtre par actif/désactivé (pas encore supporté côté serveur)
-    if (filterActive !== '' && (filterActive === 'true' ? !c.actif : c.actif)) return false;
-    
-    return true;
-  });
+  // Les filtres sont désormais gérés côté serveur
+  const filteredItems = items;
+  const displayedItems = showObsoleteOnly ? obsoleteItems : filteredItems;
 
   const handlePageSizeChange = (newPageSize) => {
     setPageSize(newPageSize);
     setCurrentPage(1); // Reset to first page when changing page size
   };
 
+
   return (
-    <Box sx={{ maxWidth: 1200, mx: 'auto', p: 3 }}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
-        <Typography variant="h4" fontWeight={700} color="primary.main">Contacts</Typography>
-        <Box display="flex" gap={2} alignItems="center">
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleImport}
-            accept=".csv,.xlsx,.xls"
-            style={{ display: 'none' }}
-          />
-          <Button variant="outlined" startIcon={<DownloadIcon />} onClick={() => handleDownloadTemplate?.()}>Template</Button>
-          <Button variant="outlined" startIcon={<FileUploadIcon />} onClick={() => fileInputRef.current?.click()}>Importer</Button>
-          <Button variant="outlined" startIcon={<FileDownloadIcon />} onClick={() => handleExport?.('excel')}>Export</Button>
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()} sx={{ borderRadius: 3, fontWeight: 600, fontSize: 18, px: 3, py: 1 }}>Ajouter</Button>
+    <Box sx={{ maxWidth: 1200, mx: 'auto' }}>
+      <Box display="flex" flexDirection={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} mb={4} gap={3}>
+        <Box>
+          <Typography variant="h2" sx={{ fontFamily: 'Georgia, serif', mb: 1 }}>
+            Audience
+          </Typography>
+          <Typography variant="body1" color="text.secondary">
+            Manage your members and business contacts in one place.
+          </Typography>
+        </Box>
+        <Box display="flex" gap={2} alignItems="center" flexWrap="wrap">
+          <Button variant="outlined" onClick={() => setImportOpen(true)}>Import</Button>
+          <Button variant="outlined" onClick={() => handleExport?.('excel')}>Export</Button>
+          <Button variant="contained" color="secondary" startIcon={<AddIcon />} onClick={() => handleOpen()} sx={{ px: 4 }}>Add Contact</Button>
         </Box>
       </Box>
-      <Box mb={3} p={2} bgcolor={theme => alpha(theme.palette.primary.light, 0.06)} borderRadius={3} boxShadow={1}>
-        <Box display="flex" alignItems="center" gap={2} flexWrap="wrap" mb={1}>
-          <Typography fontWeight={600}>Filtres</Typography>
-          <Box sx={{ display: 'flex', alignItems: 'center', bgcolor: 'white', borderRadius: 2, boxShadow: 1, pl: 2, pr: 1, minWidth: 320 }}>
-            <SearchIcon color="action" />
-            <InputBase
-              placeholder="Recherche (Entrée pour lancer) ..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); setDebouncedSearch((search || '').trim()); } }}
-              sx={{ ml: 1, flex: 1, fontSize: 15 }}
-            />
-            {search && (
-              <IconButton size="small" onClick={() => { setSearch(''); setDebouncedSearch(''); }}>
-                <ClearIcon fontSize="small" />
-              </IconButton>
-            )}
-          </Box>
-        </Box>
-        <Box display="grid" gridTemplateColumns="repeat(4, minmax(200px, 1fr))" gap={2} alignItems="center">
-          <Autocomplete
-          options={tags || []}
-          getOptionLabel={(o) => o?.nom || ''}
-          value={(tags || []).find(t => t.id === filterTag) || null}
-          onChange={(_, v) => { setFilterTag(v ? v.id : ''); setCurrentPage(1); }}
-          renderInput={(params) => <TextField {...params} label="Tag" size="small" />}
-          sx={{ bgcolor: 'white', borderRadius: 2, boxShadow: 1 }}
-          clearOnEscape
-        />
-          <Autocomplete
-          options={segments || []}
-          getOptionLabel={(o) => o?.nom || ''}
-          value={(segments || []).find(s => s.id === filterSegment) || null}
-          onChange={(_, v) => { setFilterSegment(v ? v.id : ''); setCurrentPage(1); }}
-          renderInput={(params) => <TextField {...params} label="Segment" size="small" />}
-          sx={{ bgcolor: 'white', borderRadius: 2, boxShadow: 1 }}
-          clearOnEscape
-        />
-        {/* Catégorie */}
-          <Autocomplete
-          options={(() => {
-            const categories = (items || [])
-              .map(c => c.category)
-              .filter(Boolean)
-              .reduce((acc, cat) => {
-                if (cat && cat.id && !acc.find(c => c.id === cat.id)) {
-                  acc.push(cat);
-                }
-                return acc;
-              }, []);
-            return categories;
-          })()}
-          getOptionLabel={(o) => (o && typeof o === 'object' && o.nom) ? o.nom : ''}
-          value={(() => {
-            const categories = (items || [])
-              .map(c => c.category)
-              .filter(Boolean)
-              .reduce((acc, cat) => {
-                if (cat && cat.id && !acc.find(c => c.id === cat.id)) {
-                  acc.push(cat);
-                }
-                return acc;
-              }, []);
-            return categories.find(c => c && c.id === filterCategory) || null;
-          })()}
-          onChange={(_, v) => { setFilterCategory(v && v.id ? v.id : ''); setCurrentPage(1); }}
-          renderInput={(params) => <TextField {...params} label="Catégorie" size="small" />}
-          sx={{ bgcolor: 'white', borderRadius: 2, boxShadow: 1 }}
-          clearOnEscape
-        />
-        {/* Distribution */}
-          <Autocomplete
-          options={(() => {
-            const distributions = (items || [])
-              .map(c => c.distribution)
-              .filter(Boolean)
-              .reduce((acc, dist) => {
-                if (dist && dist.id && !acc.find(d => d.id === dist.id)) {
-                  acc.push(dist);
-                }
-                return acc;
-              }, []);
-            return distributions;
-          })()}
-          getOptionLabel={(o) => (o && typeof o === 'object' && o.nom) ? o.nom : ''}
-          value={(() => {
-            const distributions = (items || [])
-              .map(c => c.distribution)
-              .filter(Boolean)
-              .reduce((acc, dist) => {
-                if (dist && dist.id && !acc.find(d => d.id === dist.id)) {
-                  acc.push(dist);
-                }
-                return acc;
-              }, []);
-            return distributions.find(d => d && d.id === filterDistribution) || null;
-          })()}
-          onChange={(_, v) => { setFilterDistribution(v && v.id ? v.id : ''); setCurrentPage(1); }}
-          renderInput={(params) => <TextField {...params} label="Distribution" size="small" />}
-          sx={{ bgcolor: 'white', borderRadius: 2, boxShadow: 1 }}
-          clearOnEscape
-        />
-          <Select value={filterActive} onChange={e => setFilterActive(e.target.value)} displayEmpty sx={{ borderRadius: 2, bgcolor: 'white', boxShadow: 1 }}>
-            <MenuItem value=''>Tous</MenuItem>
-            <MenuItem value='true'>Actifs</MenuItem>
-            <MenuItem value='false'>Désactivés</MenuItem>
-          </Select>
-        </Box>
- 
-        {/* Indicateur de filtrage */}
-        {(filterTag || filterSegment || filterActive || debouncedSearch) && (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 'auto' }}>
-            <Typography variant="body2" color="text.secondary">
-              {filteredItems.length} client{filteredItems.length > 1 ? 's' : ''} affiché{filteredItems.length > 1 ? 's' : ''} (sur {total || 0}{debouncedSearch ? ` - recherche: "${debouncedSearch}"` : ''})
-            </Typography>
-            {filterSegment && (
-              <Chip
-                label={`Segment: ${segments.find(s => s.id === filterSegment)?.nom || 'Inconnu'}`}
-                size="small"
-                color="primary"
-                variant="outlined"
-              />
-            )}
-          </Box>
-        )}
+
+      {/* Sub-Navigation Tabs */}
+      <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 4 }}>
+        <Tabs 
+          value={0} 
+          onChange={(_, val) => {
+            if (val === 1) navigate('/segments');
+            if (val === 2) navigate('/tags');
+          }}
+          textColor="secondary"
+          indicatorColor="secondary"
+        >
+          <Tab label="All Contacts" sx={{ fontWeight: 700, textTransform: 'none', fontSize: 16 }} />
+          <Tab label="Segments" sx={{ fontWeight: 700, textTransform: 'none', fontSize: 16 }} />
+          <Tab label="Tags" sx={{ fontWeight: 700, textTransform: 'none', fontSize: 16 }} />
+        </Tabs>
       </Box>
+
+         <Paper sx={{ mb: 6, p: 0, borderRadius: 0, border: '1px solid #bfc9cf', bgcolor: 'transparent', boxShadow: 'none' }}>
+        <Box sx={{ p: 3, bgcolor: '#F5F7F9', borderBottom:filtersExpanded ? '1px solid #bfc9cf' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Box display="flex" alignItems="center" gap={1}>
+            <IconButton size="small" onClick={() => setFiltersExpanded(!filtersExpanded)} sx={{ color: '#241C15', mr: 0.5 }}>
+              {filtersExpanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+            </IconButton>
+            <Typography variant="h6" sx={{ fontFamily: 'Georgia, serif', fontWeight: 700 }}>Filters</Typography>
+            <Chip label={`${displayedItems.length} matching`} size="small" sx={{ bgcolor: '#0a84d6', color: '#FFFFFF', fontWeight: 700, borderRadius: 0 }} />
+            <Button size="small" variant="text" color="secondary" sx={{ fontWeight: 700 }} onClick={() => { setFilterRules([]); setSearch(''); setDebouncedSearch(''); setCurrentPage(1); }}>
+              Clear all
+            </Button>
+          </Box>
+          <Box display="flex" alignItems="center" gap={2}>
+            <Button
+              variant="contained"
+              color="secondary"
+              onClick={() => {
+                const params = new URLSearchParams();
+                const selectedContacts = displayedItems.filter(c => selectedIds.includes(c.id));
+                const emails = Array.from(new Set(
+                  selectedContacts.map(c => (c.email || '').trim()).filter(Boolean)
+                ));
+                if (emails.length) {
+                  params.set('direct_emails', emails.join(','));
+                } else {
+                  params.set('campagneMode', '1');
+                  if ((filterTags || []).length) params.set('tagIds', (filterTags || []).join(','));
+                  if ((filterSegments || []).length) params.set('segmentIds', (filterSegments || []).join(','));
+                  if (filterActive !== '') params.set('actif', filterActive);
+                }
+                const qs = params.toString();
+                navigate(`/composer?${qs}`);
+              }}
+              disabled={
+                selectedIds.length === 0 &&
+                (filterTags || []).length === 0 &&
+                (filterSegments || []).length === 0
+              }
+            >
+              Compose Email
+            </Button>
+          </Box>
+        </Box>
+
+        {/* MAILCHIMP-STYLE COMPACT FILTER BUILDER */}
+        <Collapse in={filtersExpanded}>
+          <Box sx={{ p: 2, bgcolor: 'white' }}>
+            <Box display="flex" alignItems="center" flexWrap="wrap" gap={2} mb={filterRules.length > 0 ? 2 : 0}>
+               <Typography variant="body2" sx={{ fontWeight: 700, color: '#3b3f44' }}>
+                 Contacts match
+               </Typography>
+               <Select
+                 size="small"
+                 value={filterMatch}
+                 onChange={(e) => setFilterMatch(e.target.value)}
+                 sx={{ width: 80, height: 32, fontSize: 13, fontWeight: 700 }}
+               >
+                 <MenuItem value="all">ALL</MenuItem>
+                 <MenuItem value="any">ANY</MenuItem>
+               </Select>
+               <Typography variant="body2" sx={{ fontWeight: 700, color: '#3b3f44' }}>
+                 of the following conditions:
+               </Typography>
+               
+               <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', bgcolor: '#FFFFFF', border: '1px solid #bfc9cf', px: 1.5, height: 32, width: 220 }}>
+                  <SearchIcon sx={{ color: '#8a9298', mr: 1, fontSize: 18 }} />
+                  <InputBase
+                    placeholder="Quick search..."
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); setDebouncedSearch((search || '').trim()); } }}
+                    sx={{ flex: 1, fontSize: 13 }}
+                  />
+               </Box>
+            </Box>
+
+            <Box display="flex" flexDirection="column" gap={1}>
+               {filterRules.map((rule, idx) => (
+                  <Box key={rule.id} display="flex" alignItems="center" gap={1.5} p={1} sx={{ bgcolor: '#F5F7F9', border: '1px solid #bfc9cf' }}>
+                     <Select
+                       size="small"
+                       value={rule.field}
+                       onChange={(e) => {
+                         const newRules = [...filterRules];
+                         newRules[idx].field = e.target.value;
+                         newRules[idx].operator = 'is';
+                         newRules[idx].value = '';
+                         setFilterRules(newRules);
+                       }}
+                       sx={{ width: 150, bgcolor: 'white', fontSize: 13, height: 32 }}
+                     >
+                       <MenuItem value="tags">Tags</MenuItem>
+                       <MenuItem value="segments">Segments</MenuItem>
+                       <MenuItem value="ville">Ville</MenuItem>
+                       <MenuItem value="sexe">Sexe</MenuItem>
+                       <MenuItem value="type_client">Type de contact</MenuItem>
+                       <MenuItem value="actif">Statut Actif</MenuItem>
+                     </Select>
+
+                     <Select
+                       size="small"
+                       value={rule.operator}
+                       onChange={(e) => {
+                         const newRules = [...filterRules];
+                         newRules[idx].operator = e.target.value;
+                         setFilterRules(newRules);
+                       }}
+                       sx={{ width: 140, bgcolor: 'white', fontSize: 13, height: 32 }}
+                     >
+                       {rule.field === 'tags' || rule.field === 'segments' ? [
+                         <MenuItem key="includes" value="includes">Includes</MenuItem>,
+                         <MenuItem key="excludes" value="excludes">Excludes</MenuItem>
+                       ] : [
+                         <MenuItem key="is" value="is">Is</MenuItem>,
+                         <MenuItem key="is_not" value="is_not">Is not</MenuItem>,
+                         <MenuItem key="contains" value="contains">Contains</MenuItem>
+                       ]}
+                     </Select>
+
+                     <Box flex={1}>
+                        {rule.field === 'tags' ? (
+                          <Autocomplete
+                            multiple
+                            size="small"
+                            options={sortedTags}
+                            getOptionLabel={(o) => o?.nom || ''}
+                            value={(tags || []).filter(t => (Array.isArray(rule.value) ? rule.value : []).includes(t.id))}
+                            onChange={(_, val) => {
+                              const newRules = [...filterRules];
+                              newRules[idx].value = (val || []).map(x => x.id);
+                              setFilterRules(newRules);
+                            }}
+                            renderInput={(params) => <TextField {...params} placeholder="Select Tags..." sx={{ bgcolor: 'white', '& .MuiInputBase-root': { py: 0, minHeight: 32 } }} />}
+                          />
+                        ) : rule.field === 'segments' ? (
+                           <Autocomplete
+                            multiple
+                            size="small"
+                            options={segments || []}
+                            getOptionLabel={(o) => o?.nom || ''}
+                            value={(segments || []).filter(s => (Array.isArray(rule.value) ? rule.value : []).includes(s.id))}
+                            onChange={(_, val) => {
+                              const newRules = [...filterRules];
+                              newRules[idx].value = (val || []).map(x => x.id);
+                              setFilterRules(newRules);
+                            }}
+                            renderInput={(params) => <TextField {...params} placeholder="Select Segments..." sx={{ bgcolor: 'white', '& .MuiInputBase-root': { py: 0, minHeight: 32 } }} />}
+                          />
+                        ) : rule.field === 'sexe' ? (
+                          <Select
+                            size="small"
+                            value={rule.value || ''}
+                            onChange={(e) => {
+                              const newRules = [...filterRules];
+                              newRules[idx].value = e.target.value;
+                              setFilterRules(newRules);
+                            }}
+                            sx={{ width: '100%', bgcolor: 'white', height: 32, fontSize: 13 }}
+                          >
+                            <MenuItem value="Homme">Homme</MenuItem>
+                            <MenuItem value="Femme">Femme</MenuItem>
+                          </Select>
+                       ) : rule.field === 'actif' ? (
+                          <Select
+                            size="small"
+                            value={rule.value === true ? 'true' : rule.value === false ? 'false' : ''}
+                            onChange={(e) => {
+                              const newRules = [...filterRules];
+                              newRules[idx].value = e.target.value === 'true';
+                              setFilterRules(newRules);
+                            }}
+                            sx={{ width: '100%', bgcolor: 'white', height: 32, fontSize: 13 }}
+                          >
+                            <MenuItem value="true">Actif</MenuItem>
+                            <MenuItem value="false">Inactif</MenuItem>
+                          </Select>
+                        ) : (
+                          <TextField
+                            size="small"
+                            fullWidth
+                            placeholder="Value..."
+                            value={rule.value || ''}
+                            onChange={(e) => {
+                              const newRules = [...filterRules];
+                              newRules[idx].value = e.target.value;
+                              setFilterRules(newRules);
+                            }}
+                            sx={{ bgcolor: 'white', '& .MuiInputBase-root': { height: 32, fontSize: 13 } }}
+                          />
+                        )}
+                     </Box>
+
+                     <IconButton 
+                       onClick={() => setFilterRules(filterRules.filter(r => r.id !== rule.id))}
+                       size="small"
+                       sx={{ color: '#DC2626', bgcolor: '#FEE2E2', '&:hover': { bgcolor: '#FEE2E2', opacity: 0.8 } }}
+                     >
+                       <DeleteIcon fontSize="inherit" />
+                     </IconButton>
+                  </Box>
+               ))}
+            </Box>
+            <Button
+              variant="text"
+              size="small"
+              startIcon={<AddIcon />}
+              onClick={() => setFilterRules([...filterRules, { id: Date.now().toString(), field: 'tags', operator: 'includes', value: [] }])}
+              sx={{
+                mt: 1,
+                color: '#0a84d6',
+                textTransform: 'none',
+                fontWeight: 700,
+              }}
+            >
+              Add Condition
+            </Button>
+          </Box>
+        </Collapse>
+      </Paper>
+
       {loading ? <LoadingOverlay /> : error ? <Typography color="error">{error}</Typography> : (
-        <TableContainer component={Paper} sx={{ borderRadius: 4, boxShadow: 3, maxHeight: 620, overflowX: 'auto' }}>
-          <Table size="small" stickyHeader sx={{ minWidth: 1100 }}>
+        <TableContainer component={Paper} sx={{ borderRadius: 0, border: '1px solid #bfc9cf', boxShadow: 'none', mb: 4 }}>
+          <Table size="medium" stickyHeader>
             <TableHead>
-              <TableRow sx={{ bgcolor: theme => alpha(theme.palette.primary.light, 0.12) }}>
+              <TableRow>
+                <TableCell padding="checkbox" sx={{ bgcolor: '#F5F7F9' }}>
+                  <Checkbox
+                    size="small"
+                    indeterminate={selectedIds.length > 0 && selectedIds.length < (items || []).length}
+                    checked={(items || []).length > 0 && selectedIds.length === (items || []).length}
+                    onChange={(e) => setSelectedIds(e.target.checked ? (items || []).map(c => c.id) : [])}
+                  />
+                </TableCell>
                 {[
-                  { key: 'email', label: 'Email', sticky: true },
-                  { key: 'prenom', label: 'Prénom' },
-                  { key: 'nom', label: 'Nom' },
-                  { key: 'telephone', label: 'Téléphone' },
-                  { key: 'sexe', label: 'Sexe' },
-                  { key: 'statut', label: 'Statut' },
-                  { key: 'nationalite', label: 'Nationalité' },
-                  { key: 'entreprise', label: 'Entreprise' },
-                  { key: 'category_id', label: 'Catégorie' },
-                  { key: 'distribution_id', label: 'Distribution' },
-                  { key: 'tags', label: 'Tags' },
-                  { key: 'segments', label: 'Segments' },
-                  { key: 'actions', label: 'Actions' }
+                  { key: 'email', label: 'EMAIL ADDRESS', width: 250 },
+                  { key: 'prenom', label: 'FIRST NAME' },
+                  { key: 'nom', label: 'LAST NAME' },
+                  { key: 'tags', label: 'TAGS' },
+                  { key: 'date_creation', label: 'CREATED ON' },
+                  { key: 'actions', label: 'ACTIONS' }
                 ].map((col) => (
-                  <TableCell key={col.key} sx={{ fontWeight: 700, fontSize: 14, whiteSpace: 'nowrap', ...(col.sticky ? { position: 'sticky', left: 0, zIndex: 2, background: '#fff', borderRight: '2px solid #e0e0e0' } : {}) }}>
+                  <TableCell
+                    key={col.key}
+                    sx={{
+                      fontWeight: 700,
+                      fontSize: 11,
+                      letterSpacing: 1,
+                      color: '#8a9298',
+                      bgcolor: '#F5F7F9',
+                      width: col.width || 'auto'
+                    }}
+                  >
                     {col.label}
                   </TableCell>
                 ))}
               </TableRow>
             </TableHead>
+
             <TableBody>
-              {filteredItems.map((c) => (
-                <TableRow key={c.id} sx={{ ...( !c.actif ? { bgcolor: '#fafafa' } : {}), '&:nth-of-type(odd)': { bgcolor: '#fcfcff' } }} hover>
-                  <TableCell sx={{ fontSize: 14, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer', position: 'sticky', left: 0, background: '#fff', zIndex: 1, borderRight: '2px solid #e0e0e0', borderBottom: '1px dashed #e5e7eb' }} title={c.email} onClick={() => navigator.clipboard?.writeText(c.email)}>{c.email}</TableCell>
-                  <TableCell sx={{ fontSize: 14, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.prenom}>{renderVal(c.prenom)}</TableCell>
-                  <TableCell sx={{ fontSize: 14, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.nom}>{renderVal(c.nom)}</TableCell>
-                  <TableCell sx={{ fontSize: 14, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.telephone}>{renderVal(c.telephone)}</TableCell>
-                  <TableCell sx={{ fontSize: 14 }}>{renderVal(c.sexe)}</TableCell>
-                  <TableCell sx={{ fontSize: 14 }}>{renderVal(c.statut)}</TableCell>
-                  <TableCell sx={{ fontSize: 14, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.nationalite}>{renderVal(c.nationalite)}</TableCell>
-                  <TableCell sx={{ fontSize: 14, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.entreprise}>{renderVal(c.entreprise)}</TableCell>
-                  <TableCell sx={{ fontSize: 14 }}>
-                    {c.category ? (
-                      <Chip
-                        label={c.category.nom || ''}
-                        size="small"
-                        color="primary"
-                        sx={{ 
-                          borderRadius: 2, 
-                          fontWeight: 600, 
-                          fontSize: 12,
-                          bgcolor: theme => alpha(theme.palette.primary.light, 0.18)
-                        }}
-                      />
-                    ) : (
-                      <Chip label="Aucune" size="small" variant="outlined" sx={{ fontSize: 11, color: '#9aa0a6', borderColor: '#e0e0e0' }} />
-                    )}
+              {(items || []).map((c) => (
+                <TableRow key={c.id} hover sx={{ '&:last-child td, &:last-child th': { border: 0 } }}>
+                  <TableCell padding="checkbox">
+                    <Checkbox
+                      size="small"
+                      checked={selectedIds.includes(c.id)}
+                      onChange={(e) => setSelectedIds(e.target.checked ? [...selectedIds, c.id] : selectedIds.filter(id => id !== c.id))}
+                    />
                   </TableCell>
-                  <TableCell sx={{ fontSize: 14 }}>
-                    {c.distribution ? (
-                      <Chip
-                        label={c.distribution.nom || ''}
-                        size="small"
-                        color="secondary"
-                        sx={{ 
-                          borderRadius: 2, 
-                          fontWeight: 600, 
-                          fontSize: 12,
-                          bgcolor: theme => alpha(theme.palette.secondary.light, 0.18)
-                        }}
-                      />
-                    ) : (
-                      <Chip label="Aucune" size="small" variant="outlined" sx={{ fontSize: 11, color: '#9aa0a6', borderColor: '#e0e0e0' }} />
-                    )}
+                  <TableCell sx={{ fontSize: 13, fontWeight: 700, color: '#0a84d6', cursor: 'pointer' }} onClick={() => handleOpen(c)}>
+                    {c.email}
                   </TableCell>
-                  <TableCell sx={{ maxWidth: 200 }}>
-                    {(c.tags || []).map(tag => (
-                      <Chip 
-                        key={tag.id} 
-                        label={tag.nom || ''} 
-                        onDelete={() => handleTagChange(c, tag.id)} 
-                        color="secondary" 
+                  <TableCell sx={{ fontSize: 13, color: '#3b3f44' }}>{renderVal(c.prenom)}</TableCell>
+                  <TableCell sx={{ fontSize: 13, color: '#3b3f44' }}>{renderVal(c.nom)}</TableCell>
+                  <TableCell sx={{ maxWidth: 250 }}>
+                    {(c.tags || []).map(tag => {
+                      const style = getChipStyleByName(tag.nom);
+                      return (
+                        <Chip 
+                          key={tag.id} 
+                          label={tag.nom} 
+                          size="small" 
+                          onDelete={() => handleTagChange(c, tag.id)}
+                          sx={{ 
+                            mr: 0.5, 
+                            mb: 0.5, 
+                            borderRadius: 0, 
+                            fontWeight: 700, 
+                            fontSize: 10, 
+                            bgcolor: style.bgcolor, 
+                            color: style.color, 
+                            borderColor: style.borderColor, 
+                            border: '1px solid' 
+                          }} 
+                        />
+                      );
+                    })}
+                    <IconButton 
+                      size="small" 
+                      onClick={(e) => {
+                        setAddingTagForId(c.id);
+                        setTagAnchor(e.currentTarget);
+                      }} 
+                      sx={{ ml: 1, bgcolor: '#f0f0f0' }}
+                    >
+                      <AddIcon sx={{ fontSize: 14 }} />
+                    </IconButton>
+                  </TableCell>
+                  <TableCell sx={{ fontSize: 13, color: '#8a9298' }}>
+                    {c.date_creation ? new Date(c.date_creation).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'}
+                  </TableCell>
+                  <TableCell>
+                    <Box sx={{ display: 'flex', gap: 1 }}>
+                      <IconButton size="small" onClick={() => handleOpen(c)} sx={{ color: '#0a84d6' }}><EditIcon fontSize="small" /></IconButton>
+                      <IconButton 
                         size="small" 
-                        sx={{ 
-                          mr: 0.5, 
-                          mb: 0.5, 
-                          borderRadius: 2, 
-                          fontWeight: 600, 
-                          fontSize: 12, 
-                          bgcolor: theme => alpha(theme.palette.secondary.light, 0.18) 
-                        }} 
-                      />
-                    ))}
-                    {addingTagForId === c.id ? (
-                      <Autocomplete
-                        size="small"
-                        options={tags.filter(tag => !(c.tags || []).some(t => t.id === tag.id))}
-                        getOptionLabel={(o) => o?.nom || ''}
-                        sx={{ width: 180, display: 'inline-block', ml: 1, verticalAlign: 'middle' }}
-                        value={null}
-                        inputValue={tagInput}
-                        onInputChange={(_, v) => setTagInput(v)}
-                        onChange={(_, v) => {
-                          if (v && v.id) handleTagChange(c, v.id);
-                          setAddingTagForId(null);
-                          setTagInput('');
-                        }}
-                        renderInput={(params) => (
-                          <TextField {...params} placeholder="Rechercher tag" onBlur={() => { setAddingTagForId(null); setTagInput(''); }} />
-                        )}
-                        openOnFocus
-                        clearOnBlur
-                        autoHighlight
-                      />
-                    ) : (
-                      <IconButton size="small" sx={{ ml: 1 }} onClick={() => { setAddingTagForId(c.id); setTagInput(''); }}>
-                        <AddIcon fontSize="small" />
+                        onClick={() => c.actif ? handleDisable(c.id) : handleEnable(c.id)} 
+                        sx={{ color: c.actif ? '#2e7d32' : '#8a9298' }}
+                        title={c.actif ? 'Désactiver' : 'Activer'}
+                      >
+                        {c.actif ? <VisibilityIcon fontSize="small" /> : <VisibilityOffIcon fontSize="small" />}
                       </IconButton>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {/* Affichage des segments correspondants au client */}
-                    {segments.filter(segment => {
-                      if (!segment.criteres || (typeof segment.criteres !== 'object' && typeof segment.criteres !== 'string')) return false;
-                      let criteres = segment.criteres;
-                      // Support JSON string criteres
-                      if (typeof criteres === 'string') {
-                        try { criteres = JSON.parse(criteres); } catch (_) { return false; }
-                      }
-
-                      // Type client
-                      if (criteres.type_client && criteres.type_client !== '' && c.type_client !== criteres.type_client) return false;
-
-                      // Ville
-                      if (criteres.ville && criteres.ville !== '' && c.ville !== criteres.ville) return false;
-
-                      // Sexe
-                      if (criteres.sexe && criteres.sexe !== '' && c.sexe !== criteres.sexe) return false;
-
-                      // Nationalité
-                      if (criteres.nationalite && criteres.nationalite !== '' && c.nationalite !== criteres.nationalite) return false;
-
-                      // Actif
-                      if (criteres.actif !== undefined && c.actif !== criteres.actif) return false;
-
-                      // Handicap min
-                      if (criteres.handicap_min && criteres.handicap_min !== '' && c.handicap && parseFloat(c.handicap) < parseFloat(criteres.handicap_min)) return false;
-
-                      // Handicap max
-                      if (criteres.handicap_max && criteres.handicap_max !== '' && c.handicap && parseFloat(c.handicap) > parseFloat(criteres.handicap_max)) return false;
-
-                      // Category
-                      if (criteres.category_id && criteres.category_id !== '' && (c.category?.id || c.category_id) !== criteres.category_id) return false;
-
-                      // Distribution
-                      if (criteres.distribution_id && criteres.distribution_id !== '' && (c.distribution?.id || c.distribution_id) !== criteres.distribution_id) return false;
-
-                      // Tags (any match by default)
-                      if (Array.isArray(criteres.tag_ids) && criteres.tag_ids.length > 0) {
-                        const contactTagIds = new Set((c.tags || []).map(t => t.id));
-                        const anyMatch = criteres.tag_ids.some(id => contactTagIds.has(id));
-                        if (!anyMatch) return false;
-                      }
-
-                      return true;
-                    }).map(segment => (
-                      <Chip
-                        key={segment.id}
-                        label={segment.nom}
-                        size="small"
-                        color="primary"
-                        variant="outlined"
-                        sx={{ mr: 0.5, mb: 0.5, fontSize: 12 }}
-                      />
-                    ))}
-                  </TableCell>
-                  <TableCell>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Tooltip title="Modifier">
-                        <IconButton size="small" onClick={() => handleOpen(c)} sx={{ borderRadius: 2, bgcolor: '#e3f2fd', '&:hover': { bgcolor: '#bbdefb' } }}>
-                          <EditIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Supprimer">
-                        <IconButton size="small" onClick={() => setConfirmDelete({ open: true, id: c.id })} sx={{ borderRadius: 2, bgcolor: '#ffebee', '&:hover': { bgcolor: '#ffcdd2' } }}>
-                          <DeleteIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      {c.actif ? (
-                        <Tooltip title="Désactiver">
-                          <IconButton size="small" onClick={() => handleDisable(c.id)} sx={{ borderRadius: 2, bgcolor: '#fffde7', '&:hover': { bgcolor: '#fff9c4' } }}>
-                            <BlockIcon fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                      ) : (
-                        <Tooltip title="Activer">
-                          <IconButton size="small" onClick={() => handleEnable(c.id)} sx={{ borderRadius: 2, bgcolor: '#e8f5e9', '&:hover': { bgcolor: '#c8e6c9' } }}>
-                            <BlockIcon fontSize="small" color="success" />
-                          </IconButton>
-                        </Tooltip>
-                      )}
+                      <IconButton size="small" onClick={() => setConfirmDelete({ open: true, id: c.id })} sx={{ color: '#DC2626' }}><DeleteIcon fontSize="small" /></IconButton>
                     </Box>
                   </TableCell>
                 </TableRow>
@@ -690,71 +811,89 @@ const Contacts = () => {
         <DialogTitle>{edit ? 'Modifier' : 'Ajouter'} un client</DialogTitle>
         <form onSubmit={handleSubmit}>
           <DialogContent>
-            <TextField label="Prénom" name="prenom" value={form.prenom} onChange={handleChange} fullWidth margin="normal" required />
-            <TextField label="Nom" name="nom" value={form.nom} onChange={handleChange} fullWidth margin="normal" required />
-            <TextField label="Email" name="email" type="email" value={form.email} onChange={handleChange} fullWidth margin="normal" required error={!!emailError} helperText={emailError || ''} />
-            <TextField label="Téléphone" name="telephone" value={form.telephone} onChange={handleChange} fullWidth margin="normal" />
-            <Select label="Sexe" name="sexe" value={form.sexe} onChange={handleChange} fullWidth displayEmpty sx={{ my: 1 }}>
-              <MenuItem value="">Sexe</MenuItem>
-              <MenuItem value="Homme">Homme</MenuItem>
-              <MenuItem value="Femme">Femme</MenuItem>
-            </Select>
-            <TextField label="Handicap" name="handicap" type="number" value={form.handicap} onChange={handleChange} fullWidth margin="normal" />
-            <TextField label="Home Club" name="home_club" value={form.home_club} onChange={handleChange} fullWidth margin="normal" />
-            <TextField label="Date de naissance" name="date_naissance" type="date" value={form.date_naissance ? form.date_naissance.slice(0,10) : ''} onChange={handleChange} fullWidth margin="normal" InputLabelProps={{ shrink: true }} />
-            <Select
-  label="Nationalité"
-  name="nationalite"
-  value={form.nationalite}
-  onChange={handleChange}
-  fullWidth
-  displayEmpty
-  sx={{ my: 1 }}
->
-  <MenuItem value="">
-    Nationalité
-  </MenuItem>
-  {Object.entries(countryList).map(([code, name]) => (
-    <MenuItem key={code} value={name}>
-      {name}
-    </MenuItem>
-  ))}
-</Select>
-            <Box sx={{ my: 1 }}>
-              <Typography variant="subtitle2" sx={{ mb: 1 }}>Type client</Typography>
-              <RadioGroup row name="type_client" value={form.type_client} onChange={handleChange}>
-                <FormControlLabel value="membre" control={<Radio />} label="Membre" />
-                <FormControlLabel value="entreprise" control={<Radio />} label="Entreprise" />
-              </RadioGroup>
+            <Box sx={{ mb: 2 }}>
+              <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 700 }}>Basic Details</Typography>
+              <Box display="flex" gap={2}>
+                <TextField label="Prénom" name="prenom" value={form.prenom} onChange={handleChange} fullWidth margin="dense" required />
+                <TextField label="Nom" name="nom" value={form.nom} onChange={handleChange} fullWidth margin="dense" required />
+              </Box>
+              <TextField label="Email" name="email" type="email" value={form.email} onChange={handleChange} fullWidth margin="dense" required error={!!emailError} helperText={emailError || ''} />
+              <TextField label="Téléphone" name="telephone" value={form.telephone} onChange={handleChange} fullWidth margin="dense" placeholder="Optional" />
+              <Autocomplete
+                multiple
+                options={tags || []}
+                getOptionLabel={(o) => o?.nom || ''}
+                value={(tags || []).filter(t => (form.tags_id || []).includes(t.id))}
+                onChange={(_, v) => setForm({ ...form, tags_id: v.map(x => x.id) })}
+                renderInput={(params) => <TextField {...params} label="Tags" margin="dense" />}
+                sx={{ mt: 1 }}
+                clearOnEscape
+              />
             </Box>
-            {form.type_client === 'entreprise' && (
-              <TextField label="Entreprise" name="entreprise" value={form.entreprise} onChange={handleChange} fullWidth margin="normal" />
-            )}
-            <TextField label="Adresse" name="adresse" value={form.adresse} onChange={handleChange} fullWidth margin="normal" />
-            <TextField label="Code postal" name="code_postal" value={form.code_postal} onChange={handleChange} fullWidth margin="normal" />
-            {/* statut & source removed from form per requirements */}
-            <Select label="Catégorie" name="category_id" value={form.category_id} onChange={handleChange} fullWidth displayEmpty sx={{ my: 1 }}>
-              <MenuItem value="">Catégorie</MenuItem>
-              {(categories || []).map((c) => (
-                <MenuItem key={c.id} value={c.id}>{c.nom}</MenuItem>
-              ))}
-            </Select>
-            <Select label="Distribution" name="distribution_id" value={form.distribution_id} onChange={handleChange} fullWidth displayEmpty sx={{ my: 1 }}>
-              <MenuItem value="">Distribution</MenuItem>
-              {(distributions || []).map((d) => (
-                <MenuItem key={d.id} value={d.id}>{d.nom}</MenuItem>
-              ))}
-            </Select>
-            <Autocomplete
-              multiple
-              options={tags || []}
-              getOptionLabel={(o) => o?.nom || ''}
-              value={(tags || []).filter(t => (form.tags_id || []).includes(t.id))}
-              onChange={(_, v) => setForm({ ...form, tags_id: v.map(x => x.id) })}
-              renderInput={(params) => <TextField {...params} label="Tags" />}
-              sx={{ my: 1 }}
-              clearOnEscape
-            />
+
+            <Accordion disableGutters elevation={0} sx={{ '&:before': { display: 'none' }, border: '1px solid #bfc9cf', borderRadius: '4px !important' }}>
+              <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Advanced Details</Typography>
+              </AccordionSummary>
+              <AccordionDetails sx={{ pt: 0 }}>
+                <Box display="flex" gap={2}>
+                  <Select label="Sexe" name="sexe" value={form.sexe} onChange={handleChange} fullWidth displayEmpty sx={{ my: 1 }} size="small">
+                    <MenuItem value="">Sexe</MenuItem>
+                    <MenuItem value="Homme">Homme</MenuItem>
+                    <MenuItem value="Femme">Femme</MenuItem>
+                  </Select>
+                  <TextField label="Handicap" name="handicap" type="number" value={form.handicap} onChange={handleChange} fullWidth margin="dense" size="small" />
+                </Box>
+                <TextField label="Home Club" name="home_club" value={form.home_club} onChange={handleChange} fullWidth margin="dense" size="small" />
+                <TextField label="Date de naissance" name="date_naissance" type="date" value={form.date_naissance ? form.date_naissance.slice(0,10) : ''} onChange={handleChange} fullWidth margin="dense" InputLabelProps={{ shrink: true }} size="small" />
+                
+                <Select
+                  label="Nationalité"
+                  name="nationalite"
+                  value={form.nationalite}
+                  onChange={handleChange}
+                  fullWidth
+                  displayEmpty
+                  sx={{ my: 1 }}
+                  size="small"
+                >
+                  <MenuItem value="">Nationalité</MenuItem>
+                  {Object.entries(countryList).map(([code, name]) => (
+                    <MenuItem key={code} value={name}>{name}</MenuItem>
+                  ))}
+                </Select>
+
+                <Box sx={{ my: 1 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 0.5 }}>Type client</Typography>
+                  <RadioGroup row name="type_client" value={form.type_client} onChange={handleChange}>
+                    <FormControlLabel value="membre" control={<Radio size="small" />} label={<Typography variant="body2">Membre</Typography>} />
+                    <FormControlLabel value="entreprise" control={<Radio size="small" />} label={<Typography variant="body2">Entreprise</Typography>} />
+                  </RadioGroup>
+                </Box>
+
+                {form.type_client === 'entreprise' && (
+                  <TextField label="Entreprise" name="entreprise" value={form.entreprise} onChange={handleChange} fullWidth margin="dense" size="small" />
+                )}
+
+                <TextField label="Adresse" name="adresse" value={form.adresse} onChange={handleChange} fullWidth margin="dense" size="small" />
+                <TextField label="Code postal" name="code_postal" value={form.code_postal} onChange={handleChange} fullWidth margin="dense" size="small" />
+                
+                <Box display="flex" gap={2}>
+                  <Select label="Catégorie" name="category_id" value={form.category_id} onChange={handleChange} fullWidth displayEmpty sx={{ my: 1 }} size="small">
+                    <MenuItem value="">Catégorie</MenuItem>
+                    {(categories || []).map((c) => (
+                      <MenuItem key={c.id} value={c.id}>{c.nom}</MenuItem>
+                    ))}
+                  </Select>
+                  <Select label="Distribution" name="distribution_id" value={form.distribution_id} onChange={handleChange} fullWidth displayEmpty sx={{ my: 1 }} size="small">
+                    <MenuItem value="">Distribution</MenuItem>
+                    {(distributions || []).map((d) => (
+                      <MenuItem key={d.id} value={d.id}>{d.nom}</MenuItem>
+                    ))}
+                  </Select>
+                </Box>
+              </AccordionDetails>
+            </Accordion>
           </DialogContent>
           <DialogActions>
             <Button onClick={handleClose}>Annuler</Button>
@@ -778,6 +917,201 @@ const Contacts = () => {
           <Button color="error" variant="contained" onClick={() => { const id = confirmDelete.id; handleDelete(id); }}>Supprimer</Button>
         </DialogActions>
       </Dialog>
+      
+      {/* PRE-COMPUTED FLOATING ACTION BAR FOR AUDIENCE PAGE */}
+      <Slide direction="up" in={selectedIds.length > 0} mountOnEnter unmountOnExit>
+        <Box 
+          sx={{ 
+            position: 'fixed', 
+            bottom: 30, 
+            left: '50%', 
+            transform: 'translateX(-50%)', 
+            bgcolor: '#3b3f44', 
+            color: 'white', 
+            px: 3, 
+            py: 1.5, 
+            display: 'flex', 
+            alignItems: 'center', 
+            gap: 3, 
+            zIndex: 1000, 
+            boxShadow: '0 8px 30px rgba(0,0,0,0.3)',
+            borderRadius: 0,
+            border: '2px solid #0a84d6'
+          }}
+        >
+          <Typography variant="body2" sx={{ fontWeight: 700, borderRight: '1px solid rgba(255,255,255,0.2)', pr: 3 }}>
+            {selectedIds.length} SELECTED
+          </Typography>
+          
+          <Button 
+            variant="text" 
+            sx={{ color: 'white', px: 2, '&:hover': { bgcolor: 'rgba(255,255,255,0.1)' } }} 
+            startIcon={<MailOutlineIcon />}
+            onClick={() => {
+              const emails = items.filter(c => selectedIds.includes(c.id)).map(c => (c.email || '').trim()).filter(Boolean);
+              navigate(`/composer?direct_emails=${emails.join(',')}`);
+            }}
+          >
+            Compose
+          </Button>
+
+          <Button 
+            variant="text" 
+            sx={{ color: 'white', px: 2, '&:hover': { bgcolor: 'rgba(255,255,255,0.1)' } }} 
+            startIcon={<SellIcon />}
+            onClick={(e) => setBulkTagAnchor(e.currentTarget)}
+          >
+            Tag
+          </Button>
+
+          <Button 
+            variant="text" 
+            sx={{ color: 'white', px: 2, '&:hover': { bgcolor: 'rgba(255,255,255,0.1)' } }} 
+            startIcon={<FileDownloadIcon />}
+            onClick={() => handleExport('excel')}
+          >
+            Export
+          </Button>
+
+          <IconButton size="small" sx={{ color: 'rgba(255,255,255,0.5)', ml: 1 }} onClick={() => setSelectedIds([])}>
+            <ClearIcon fontSize="small" />
+          </IconButton>
+        </Box>
+      </Slide>
+      <Popover
+        open={Boolean(bulkTagAnchor)}
+        anchorEl={bulkTagAnchor}
+        onClose={() => setBulkTagAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Box sx={{ p: 2, width: 250 }}>
+          <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>Add Tag to Selection</Typography>
+          <Autocomplete
+            size="small"
+            options={tags}
+            getOptionLabel={(o) => o?.nom || ''}
+            onChange={async (_, val) => {
+              if (!val) return;
+              for (const id of selectedIds) {
+                await dispatch(addTagToContact({ contactId: id, tagId: val.id, tagName: val.nom }));
+              }
+              setBulkTagAnchor(null);
+            }}
+            renderInput={(params) => <TextField {...params} placeholder="Search tag..." />}
+          />
+        </Box>
+      </Popover>
+      
+      {/* INDIVIDUAL TAG POPOVER */}
+      <Popover
+        open={Boolean(tagAnchor) && Boolean(addingTagForId)}
+        anchorEl={tagAnchor}
+        onClose={() => { setTagAnchor(null); setAddingTagForId(null); }}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+      >
+        <Box sx={{ p: 1, width: 220 }}>
+          <Typography variant="caption" sx={{ px: 1, fontWeight: 700, color: '#8a9298', mb: 1, display: 'block' }}>ADD TAG</Typography>
+          <Box sx={{ maxHeight: 200, overflowY: 'auto' }}>
+            {tags.filter(t => !items.find(c => c.id === addingTagForId)?.tags?.some(ct => ct.id === t.id)).map(tag => (
+              <MenuItem 
+                key={tag.id} 
+                onClick={() => {
+                  const contact = items.find(c => c.id === addingTagForId);
+                  if (contact) handleTagChange(contact, tag.id);
+                  setTagAnchor(null);
+                  setAddingTagForId(null);
+                }}
+                sx={{ fontSize: 13, borderRadius: 0.5 }}
+              >
+                <SellIcon sx={{ fontSize: 14, mr: 1, color: '#0a84d6' }} />
+                {tag.nom}
+              </MenuItem>
+            ))}
+            {tags.filter(t => !items.find(c => c.id === addingTagForId)?.tags?.some(ct => ct.id === t.id)).length === 0 && (
+              <Typography variant="caption" sx={{ px: 1, py: 1, display: 'block', color: '#9aa0a6' }}>No more tags available</Typography>
+            )}
+          </Box>
+        </Box>
+      </Popover>
+
+      {/* IMPORT DIALOG */}
+      <Dialog open={importOpen} onClose={() => setImportOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontWeight: 700 }}>Import Contacts</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            Import a list of contacts from an Excel or CSV file. 
+            <Button 
+              size="small" 
+              onClick={() => handleDownloadTemplate(true)} 
+              sx={{ textTransform: 'none', fontWeight: 700, ml: 0.5 }}
+            >
+              Download Minimal Template
+            </Button>
+          </Typography>
+
+          <Box 
+            sx={{ 
+              border: '2px dashed #bfc9cf', 
+              p: 3, 
+              textAlign: 'center', 
+              bgcolor: '#F5F7F9', 
+              mb: 3,
+              cursor: 'pointer',
+              '&:hover': { bgcolor: '#eef2f5' }
+            }}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <FileUploadIcon sx={{ fontSize: 40, color: '#8a9298', mb: 1 }} />
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>
+              {importForm.file ? importForm.file.name : 'Click to select Excel/CSV file'}
+            </Typography>
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleImportFileChange}
+              accept=".csv,.xlsx,.xls"
+              style={{ display: 'none' }}
+            />
+          </Box>
+
+          <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>Apply Tags to all imported contacts</Typography>
+          <Autocomplete
+            multiple
+            options={tags || []}
+            getOptionLabel={(o) => o?.nom || ''}
+            value={(tags || []).filter(t => (importForm.batchTagIds || []).includes(t.id))}
+            onChange={(_, val) => setImportForm({ ...importForm, batchTagIds: val.map(v => v.id) })}
+            renderInput={(params) => <TextField {...params} variant="outlined" size="small" placeholder="Select tags..." />}
+            sx={{ mb: 3 }}
+          />
+
+          <FormControlLabel
+            control={
+              <Checkbox 
+                size="small"
+                checked={importForm.updateExisting} 
+                onChange={(e) => setImportForm({ ...importForm, updateExisting: e.target.checked })} 
+              />
+            }
+            label={<Typography variant="body2">Update existing contacts (match by email)</Typography>}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={() => setImportOpen(false)} color="inherit">Cancel</Button>
+          <Button 
+            onClick={handleImportSubmit} 
+            variant="contained" 
+            color="secondary" 
+            disabled={!importForm.file || importLoading}
+            startIcon={importLoading && <CircularProgress size={16} color="inherit" />}
+          >
+            {importLoading ? 'Importing...' : 'Start Import'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+      
     </Box>
   );
 };

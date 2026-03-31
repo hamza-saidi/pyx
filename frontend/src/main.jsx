@@ -6,108 +6,169 @@ import { store } from './app/store';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 
 // Logo-aligned palette with refined contrast
+// Mailchimp-inspired palette
 const palette = {
   mode: 'light',
-  primary: { main: '#0a84d6', contrastText: '#ffffff' },
-  secondary: { main: '#3b3f44', contrastText: '#ffffff' },
-  background: { default: '#f6f8fb', paper: '#ffffff' },
-  text: { primary: '#2f3337', secondary: '#6c747b' },
-  divider: '#e1e6ec'
+  primary: { 
+    main: '#3b3f44', // Dark Grey from logo
+    contrastText: '#FFFFFF' 
+  },
+  secondary: { 
+    main: '#0a84d6', // Blue from logo
+    contrastText: '#FFFFFF' 
+  },
+  background: { 
+    default: '#FFFFFF', // Mailchimp uses white heavily
+    paper: '#FFFFFF' 
+  },
+  text: { 
+    primary: '#3b3f44', 
+    secondary: '#8a9298' 
+  },
+  divider: '#bfc9cf',
+  action: {
+    active: '#3b3f44',
+    hover: '#F5F7F9',
+    selected: '#0a84d6',
+  }
 };
 
 const theme = createTheme({
   palette,
-  shape: { borderRadius: 6 },
+  shape: { borderRadius: 2 }, // Mailchimp uses sharper corners or very subtle rounding
   typography: {
-    fontFamily: 'Inter, Segoe UI, Roboto, Arial, sans-serif',
-    h5: { fontWeight: 700, letterSpacing: 0.2 },
-    h6: { fontWeight: 600, letterSpacing: 0.15 },
-    body1: { fontSize: 14.5, lineHeight: 1.6 },
-    body2: { fontSize: 13.5, lineHeight: 1.55 },
-    button: { textTransform: 'none', fontWeight: 600, letterSpacing: 0.2 }
+    fontFamily: '"Inter", "Helvetica Neue", Arial, sans-serif',
+    h1: { fontFamily: 'Georgia, serif', fontWeight: 700 },
+    h2: { fontFamily: 'Georgia, serif', fontWeight: 700 },
+    h3: { fontFamily: 'Georgia, serif', fontWeight: 700 },
+    h4: { fontFamily: 'Georgia, serif', fontWeight: 700 },
+    h5: { fontFamily: 'Georgia, serif', fontWeight: 700, letterSpacing: -0.2 },
+    h6: { fontFamily: 'Georgia, serif', fontWeight: 700, letterSpacing: -0.2 },
+    subtitle1: { fontWeight: 500 },
+    body1: { fontSize: 16, lineHeight: 1.5, color: '#3b3f44' },
+    body2: { fontSize: 14, lineHeight: 1.4, color: '#8a9298' },
+    button: { 
+      textTransform: 'none', 
+      fontWeight: 700, 
+      fontSize: 15,
+      letterSpacing: 0.3 
+    }
   },
   components: {
     MuiCssBaseline: {
       styleOverrides: {
-        body: { backgroundColor: palette.background.default }
+        body: { 
+          backgroundColor: '#FFFFFF',
+          color: '#3b3f44',
+          fontFamily: '"Inter", sans-serif'
+        }
       }
     },
     MuiAppBar: {
       styleOverrides: {
-        colorDefault: {
-          backgroundColor: '#ffffff',
-          color: palette.text.primary,
-          borderBottom: `1px solid ${palette.divider}`,
-          boxShadow: 'none'
-        }
-      }
-    },
-    MuiToolbar: {
-      styleOverrides: { root: { minHeight: 56 } }
-    },
-    MuiPaper: {
-      styleOverrides: {
         root: {
-          borderRadius: 6,
-          border: `1px solid ${palette.divider}`
+          backgroundColor: '#FFFFFF',
+          color: '#3b3f44',
+          boxShadow: 'none',
+          borderBottom: '1px solid #bfc9cf'
         }
-      }
-    },
-    MuiCard: {
-      styleOverrides: {
-        root: { borderRadius: 8 }
       }
     },
     MuiButton: {
       defaultProps: { disableElevation: true },
       styleOverrides: {
         root: {
-          borderRadius: 6,
-          paddingLeft: 14,
-          paddingRight: 14,
-          '&:hover': { filter: 'brightness(0.98)' }
+          borderRadius: 0, // Flat design
+          padding: '10px 24px',
+          border: '1px solid #3b3f44',
+          '&:hover': {
+            backgroundColor: '#3b3f44',
+            color: '#FFFFFF'
+          }
+        },
+        containedPrimary: {
+          backgroundColor: '#3b3f44',
+          '&:hover': {
+            backgroundColor: '#2d3034'
+          }
+        },
+        containedSecondary: {
+          backgroundColor: '#0a84d6',
+          color: '#FFFFFF',
+          border: '1px solid #0a84d6',
+          '&:hover': {
+            backgroundColor: '#0761a0'
+          }
         },
         outlined: {
-          borderColor: palette.divider,
-          '&:hover': { borderColor: '#c7d1db', backgroundColor: '#f7fbff' }
+          borderColor: '#3b3f44',
+          color: '#3b3f44',
+          '&:hover': {
+            backgroundColor: '#F5F7F9',
+            borderColor: '#3b3f44'
+          }
+        }
+      }
+    },
+    MuiPaper: {
+      styleOverrides: {
+        root: {
+          boxShadow: 'none',
+          border: '1px solid #bfc9cf',
+          borderRadius: 0
+        }
+      }
+    },
+    MuiCard: {
+      styleOverrides: {
+        root: {
+          borderRadius: 0,
+          border: '1px solid #bfc9cf',
+          '&:hover': {
+            borderColor: '#3b3f44'
+          }
+        }
+      }
+    },
+    MuiDrawer: {
+      styleOverrides: {
+        paper: {
+          backgroundColor: '#FFFFFF',
+          borderRight: '1px solid #bfc9cf'
         }
       }
     },
     MuiListItemButton: {
       styleOverrides: {
         root: {
-          borderRadius: 6,
-          margin: '2px 6px',
-          '&.Mui-selected': { backgroundColor: '#e9f3fb' },
-          '&:hover': { backgroundColor: '#f3f6fa' }
+          '&.Mui-selected': {
+            backgroundColor: '#0a84d6',
+            color: '#FFFFFF',
+            '&:hover': {
+              backgroundColor: '#0a84d6'
+            },
+            '& .MuiListItemIcon-root': {
+              color: '#FFFFFF'
+            }
+          },
+          '&:hover': {
+            backgroundColor: '#F5F7F9'
+          }
         }
-      }
-    },
-    MuiMenu: {
-      styleOverrides: {
-        paper: { border: `1px solid ${palette.divider}` }
       }
     },
     MuiTableHead: {
       styleOverrides: {
         root: {
           '& th': {
-            backgroundColor: '#f2f6fb',
-            color: '#4b5258',
-            fontWeight: 600,
-            borderBottom: `1px solid ${palette.divider}`
+            backgroundColor: '#FFFFFF',
+            borderBottom: '2px solid #3b3f44',
+            color: '#3b3f44',
+            fontWeight: 700,
+            textTransform: 'uppercase',
+            fontSize: 12,
+            letterSpacing: 1
           }
-        }
-      }
-    },
-    MuiTextField: {
-      defaultProps: { size: 'small' }
-    },
-    MuiOutlinedInput: {
-      styleOverrides: {
-        root: {
-          borderRadius: 6,
-          '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: '#c7d1db' }
         }
       }
     }

@@ -100,7 +100,7 @@ const Templates = () => {
       html: `
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f7f7f7;padding:24px"><tr><td align="center">
         <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;overflow:hidden;font-family:Arial, sans-serif;color:#333">
-        <tr><td style="padding:16px;background:#1b5e20;color:#fff;font-size:20px;font-weight:bold">Votre Golf Club</td></tr>
+        <tr><td style="padding:16px;background:#1b5e20;color:#fff;font-size:20px;font-weight:bold">Pylon Pyx</td></tr>
         <tr><td style="padding:20px">
           <h2 style="color:#1b5e20;margin:0 0 12px">Actualités de la semaine</h2>
           <p>Chers membres, retrouvez les dernières nouvelles du club, résultats des compétitions et événements à venir.</p>
@@ -295,7 +295,7 @@ const Templates = () => {
       )}
 
       <Box mt={3}>
-        <Typography variant="h6" gutterBottom>Modèles prêts à l’emploi (Golf Club)</Typography>
+        <Typography variant="h6" gutterBottom>Modèles prêts à l’emploi (Pylon Pyx)</Typography>
         <Box display="grid" gridTemplateColumns={{ xs: '1fr', md: '1fr 1fr' }} gap={2}>
           {gallery.map((g, idx) => (
             <Paper key={idx} variant="outlined" sx={{ p: 1.5, minWidth: 0 }}>

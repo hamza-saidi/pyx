@@ -3,7 +3,7 @@ module.exports = (sequelize, DataTypes) => {
     id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
     titre: { type: DataTypes.STRING(100), allowNull: false },
     sujet: { type: DataTypes.STRING(200), allowNull: false },
-    contenu_html: { type: DataTypes.TEXT, allowNull: false },
+    contenu_html: { type: DataTypes.TEXT('long'), allowNull: false },
     contenu_texte: { type: DataTypes.TEXT },
     type_campagne: { 
       type: DataTypes.ENUM('newsletter', 'promotion', 'invitation', 'notification', 'autre'), 

@@ -1,469 +1,200 @@
 import React, { useEffect, useState } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
-import { fetchContacts } from '../features/contacts/contactsSlice';
 import axios from '../api/axios';
-import { fetchSegments } from '../features/segments/segmentsSlice';
-import { fetchTags } from '../features/tags/tagsSlice';
 import {
-  Box, Typography, Grid, Paper, Card, CardContent, CardActions, Button,
-  Chip, Avatar, List, ListItem, ListItemText, ListItemAvatar,
-  Divider, IconButton, Tooltip, CircularProgress
+  Box, Typography, Grid, Card, CardContent, Button, CircularProgress, Tooltip as MuiTooltip
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
 import {
   People as PeopleIcon,
+  RecordVoiceOver as SubscriberIcon,
+  MarkEmailRead as OpenIcon,
+  AdsClick as ClickIcon,
   PersonAdd as PersonAddIcon,
-  FilterList as FilterListIcon,
-  Email as EmailIcon,
-  TrendingUp as TrendingUpIcon,
-  LocationOn as LocationIcon,
-  Business as BusinessIcon,
-  Person as PersonIcon,
-  CalendarToday as CalendarIcon,
-  Add as AddIcon,
-  Edit as EditIcon,
-  Campaign as CampaignIcon
+  Campaign as CampaignIcon,
+  AutoFixHigh as HealthIcon
 } from '@mui/icons-material';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip,
-  ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line
+  ResponsiveContainer, LineChart, Line
 } from 'recharts';
 import { useNavigate } from 'react-router-dom';
 
 const Dashboard = () => {
-  const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { items: contacts, loading: contactsLoading } = useSelector((state) => state.contacts);
-  const { items: segments, loading: segmentsLoading } = useSelector((state) => state.segments);
-  const { items: tags, loading: tagsLoading } = useSelector((state) => state.tags || { items: [], loading: false });
-  const [stats, setStats] = useState({});
+  const [stats, setStats] = useState({ loading: true, data: null });
 
   useEffect(() => {
-    dispatch(fetchContacts());
-    dispatch(fetchSegments());
-    dispatch(fetchTags());
-    // fetch server-side summary stats (faster for big DB)
+    
+    // Fetch global email performance stats
     (async () => {
       try {
-        const res = await axios.get('/contacts/stats/summary');
-        setStats((prev) => ({ ...prev, ...res.data }));
+        const res = await axios.get('/statistics/dashboard');
+        setStats({ loading: false, data: res.data });
       } catch (e) {
-        // fallback to client calc if server stats unavailable
+        console.error("Failed to fetch dashboard stats", e);
+        setStats({ loading: false, data: null });
       }
     })();
-  }, [dispatch]);
+  }, []);
 
-  useEffect(() => {
-    if (contacts.length > 0) {
-      calculateStats();
-    }
-  }, [contacts]);
-
-  const calculateStats = () => {
-    const now = new Date();
-    const thisMonth = now.getMonth();
-    const thisYear = now.getFullYear();
-
-    const totalContacts = contacts.length;
-    const activeContacts = contacts.filter(c => c.actif).length;
-    const inactiveContacts = totalContacts - activeContacts;
-    
-    const newThisMonth = contacts.filter(c => {
-      const created = new Date(c.date_creation);
-      return created.getMonth() === thisMonth && created.getFullYear() === thisYear;
-    }).length;
-
-    const members = contacts.filter(c => c.type_client === 'membre').length;
-    const entreprises = contacts.filter(c => c.type_client === 'entreprise').length;
-    
-    const byVille = contacts.reduce((acc, c) => {
-      if (c.ville) {
-        acc[c.ville] = (acc[c.ville] || 0) + 1;
-      }
-      return acc;
-    }, {});
-
-    const bySexe = stats.bySexe && Object.keys(stats.bySexe).length ? stats.bySexe : contacts.reduce((acc, c) => {
-      if (c.sexe) { acc[c.sexe] = (acc[c.sexe] || 0) + 1; }
-      return acc;
-    }, {});
-
-    const byPays = stats.byPays && Object.keys(stats.byPays).length ? stats.byPays : contacts.reduce((acc, c) => {
-      if (c.pays) { acc[c.pays] = (acc[c.pays] || 0) + 1; }
-      return acc;
-    }, {});
-
-    // Compute topTags from contacts' embedded tags if server not provided
-    let computedTopTags = stats.topTags;
-    if (!computedTopTags || computedTopTags.length === 0) {
-      const tagCounts = {};
-      contacts.forEach(c => {
-        (c.tags || []).forEach(t => {
-          const key = t.nom || t.name || t;
-          if (!key) return;
-          tagCounts[key] = (tagCounts[key] || 0) + 1;
-        });
-      });
-      computedTopTags = Object.entries(tagCounts)
-        .map(([nom, count]) => ({ nom, count }))
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 15);
-    }
-
-    const prospects = contacts.filter(c => c.statut === 'prospect').length;
-    const clients = contacts.filter(c => c.statut === 'client').length;
-    const conversionRate = totalContacts > 0 ? Math.round((clients / totalContacts) * 100) : 0;
-
-    setStats((prev) => ({
-      ...prev,
-      totalContacts,
-      activeContacts,
-      inactiveContacts,
-      newThisMonth,
-      members,
-      entreprises,
-      byVille,
-      bySexe,
-      byPays,
-      prospects,
-      clients,
-      conversionRate,
-      topTags: computedTopTags
-    }));
-  };
-
-  const getTopSegments = () => {
-    return segments
-      .map(segment => ({
-        nom: segment.nom,
-        nb_clients: segment.nb_clients || 0
-      }))
-      .sort((a, b) => b.nb_clients - a.nb_clients)
-      .slice(0, 5);
-  };
-
-  const getRecentContacts = () => {
-    return [...contacts]
-      .sort((a, b) => new Date(b.date_creation) - new Date(a.date_creation))
-      .slice(0, 5);
-  };
-
-  const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8'];
-
-  // --- Reusable KPI card renderer ---
-  const renderKpiCard = ({ label, value, color, Icon, trend }) => (
-    <Card sx={{
-      bgcolor: alpha(color, 0.06),
-      color: '#2f3337',
-      border: `1px solid ${alpha(color, 0.18)}`,
-      borderRadius: 2,
-      boxShadow: 0,
-      transition: 'transform .2s ease, box-shadow .2s ease',
-      '&:hover': { transform: 'translateY(-2px)', boxShadow: 2 }
-    }}>
-      <CardContent>
-        <Box display="flex" alignItems="center" justifyContent="space-between">
-          <Box>
-            <Typography variant="h5" fontWeight={700}>{value}</Typography>
-            <Typography variant="body2" color="text.secondary">{label}</Typography>
-            {trend && (
-              <Typography variant="caption" sx={{ mt: .5, display: 'inline-block', color }}>
-                {trend.delta > 0 ? '📈' : trend.delta < 0 ? '📉' : '➖'} {trend.delta > 0 ? '+' : ''}{trend.delta}% vs. dernier mois
-              </Typography>
-            )}
-          </Box>
-          <Avatar sx={{ bgcolor: alpha(color, 0.15), color, width: 52, height: 52 }}>
-            <Icon />
-          </Avatar>
-        </Box>
-      </CardContent>
-    </Card>
+  const renderKpiCard = ({ label, value, Icon, tooltipDesc }) => (
+    <MuiTooltip title={tooltipDesc} arrow placement="top">
+        <Card sx={{
+        bgcolor: '#FFFFFF',
+        color: '#3b3f44',
+        border: '1px solid #bfc9cf',
+        borderRadius: 0,
+        boxShadow: 0,
+        height: '100%',
+        transition: 'border-color .2s ease',
+        '&:hover': { borderColor: '#0a84d6' }
+        }}>
+        <CardContent sx={{ p: 4 }}>
+            <Box display="flex" alignItems="center" gap={1.5} mb={2}>
+                <Icon sx={{ color: '#0a84d6' }} />
+                <Typography variant="body2" sx={{ textTransform: 'uppercase', letterSpacing: 1.2, fontWeight: 700, color: '#8a9298' }}>
+                    {label}
+                </Typography>
+            </Box>
+            <Typography variant="h3" sx={{ fontFamily: 'Georgia, serif', fontWeight: 700 }}>
+                {value}
+            </Typography>
+        </CardContent>
+        </Card>
+    </MuiTooltip>
   );
 
-  if (contactsLoading || segmentsLoading) {
+  if (stats.loading) {
     return (
       <Box display="flex" justifyContent="center" alignItems="center" minHeight="60vh">
-        <CircularProgress size={60} />
+        <CircularProgress size={60} sx={{ color: '#0a84d6' }} />
       </Box>
     );
   }
 
+  const openRateStr = stats.data?.performance_email?.taux_ouverture != null 
+    ? `${stats.data.performance_email.taux_ouverture}%` 
+    : 'N/A';
+  
+  const clickRateStr = stats.data?.performance_email?.taux_clic != null 
+    ? `${stats.data.performance_email.taux_clic}%` 
+    : 'N/A';
+
   return (
-    <Box sx={{ maxWidth: 1400, mx: 'auto', p: 3 }}>
+    <Box sx={{ maxWidth: 1200, mx: 'auto' }}>
       {/* Header */}
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={4}>
-        <Typography variant="h3" fontWeight={700} color="primary.main">
-          Dashboard Contacts
-        </Typography>
+      <Box display="flex" flexDirection={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} mb={6} gap={3}>
+        <Box>
+          <Typography variant="h2" sx={{ fontFamily: 'Georgia, serif', mb: 1 }}>
+            Audience Overview
+          </Typography>
+          <Typography variant="body1" color="text.secondary">
+            Your high-level metrics for audience growth and campaign engagement.
+          </Typography>
+        </Box>
         <Box display="flex" gap={2}>
-          <Button variant="contained" startIcon={<PersonAddIcon />} sx={{ borderRadius: 2 }} onClick={() => navigate('/contacts?add=1')}>
-            Ajouter Contact
+          <Button variant="outlined" startIcon={<HealthIcon />} onClick={() => navigate('/health')} sx={{ borderColor: '#bfc9cf', color: '#3b3f44' }}>
+            Clean Audience
           </Button>
-          <Button variant="outlined" startIcon={<FilterListIcon />} sx={{ borderRadius: 2 }} onClick={() => navigate('/segments?create=1')}>
-            Créer Segment
+          <Button variant="outlined" startIcon={<PersonAddIcon />} onClick={() => navigate('/contacts?add=1')} sx={{ borderColor: '#bfc9cf', color: '#3b3f44' }}>
+            Add Contact
           </Button>
-          <Button variant="outlined" startIcon={<CampaignIcon />} sx={{ borderRadius: 2 }} onClick={() => navigate('/campagnes?create=1')}>
-            Nouvelle Campagne
+          <Button variant="contained" color="secondary" startIcon={<CampaignIcon />} onClick={() => navigate('/campagnes?create=1')}>
+            New Campaign
           </Button>
         </Box>
       </Box>
 
-      {/* KPI Cards (refactored) */}
-      <Grid container spacing={2.5} mb={4}>
+      {/* KPI Cards */}
+      <Grid container spacing={3} mb={6}>
         <Grid item xs={12} sm={6} md={3}>
           {renderKpiCard({
-            label: 'Total Contacts',
-            value: stats.totalContacts || 0,
-            color: '#0a84d6',
+            label: 'Total Audience',
+            value: stats.data?.audience_metrics?.total || 0,
             Icon: PeopleIcon,
-            trend: { delta: 5 }
+            tooltipDesc: 'Total number of contacts in your database.'
           })}
         </Grid>
         <Grid item xs={12} sm={6} md={3}>
           {renderKpiCard({
-            label: 'Contacts Actifs',
-            value: stats.activeContacts || 0,
-            color: '#12b886',
-            Icon: TrendingUpIcon,
-            trend: { delta: 3 }
+            label: 'Subscribed',
+            value: stats.data?.audience_metrics?.actif || 0,
+            Icon: SubscriberIcon,
+            tooltipDesc: 'Contacts opted-in to receive campaigns.'
           })}
         </Grid>
         <Grid item xs={12} sm={6} md={3}>
           {renderKpiCard({
-            label: 'Nouveaux ce mois',
-            value: stats.newThisMonth || 0,
-            color: '#3b5bdb',
-            Icon: CalendarIcon,
-            trend: { delta: 2 }
+            label: 'Avg Open Rate',
+            value: openRateStr,
+            Icon: OpenIcon,
+            tooltipDesc: 'Average unique opens per delivered email across all campaigns.'
           })}
         </Grid>
         <Grid item xs={12} sm={6} md={3}>
           {renderKpiCard({
-            label: 'Taux conversion',
-            value: `${stats.conversionRate || 0}%`,
-            color: '#f59f00',
-            Icon: TrendingUpIcon,
-            trend: { delta: -2 }
+            label: 'Avg Click Rate',
+            value: clickRateStr,
+            Icon: ClickIcon,
+            tooltipDesc: 'Average unique clicks per delivered email across all campaigns.'
           })}
         </Grid>
       </Grid>
-      {/* Charts Row 2: Genders %, Top Categories, Top Distributions */}
-      <Grid container spacing={3} mb={4}>
-        {/* Genders % */}
-        <Grid item xs={12} md={4}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2}>
-              Répartition par Genre (H/F/Autre)
-            </Typography>
-            <ResponsiveContainer width="100%" height={300}>
-              <PieChart>
-                <Pie
-                  data={Object.entries(stats.bySexe || {}).map(([name, value]) => ({ name, value }))}
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={80}
-                  dataKey="value"
-                  label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                >
-                  {COLORS.map((color, index) => (
-                    <Cell key={`sex-cell-${index}`} fill={color} />
-                  ))}
-                </Pie>
-                <RechartsTooltip />
-              </PieChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Grid>
 
-        {/* Top Categories */}
-        <Grid item xs={12} md={4}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2}>
-              Top Catégories
-            </Typography>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={(stats.topCategories || []).slice(0, 10).map(c => ({ nom: c.nom, count: c.count }))}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="nom" interval={0} angle={-20} textAnchor="end" height={60} />
-                <YAxis />
-                <RechartsTooltip />
-                <Bar dataKey="count" fill="#00C49F" radius={[4,4,0,0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Grid>
-
-        {/* Top Distributions */}
-        <Grid item xs={12} md={4}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2}>
-              Top Distributions
-            </Typography>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={(stats.topDistributions || []).slice(0, 10).map(d => ({ nom: d.nom, count: d.count }))}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="nom" interval={0} angle={-20} textAnchor="end" height={60} />
-                <YAxis />
-                <RechartsTooltip />
-                <Bar dataKey="count" fill="#8884d8" radius={[4,4,0,0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Grid>
-      </Grid>
-      {/* Charts Row */}
-      <Grid container spacing={3} mb={4}>
-        {/* Répartition par type */}
-        <Grid item xs={12} md={12}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2}>
-              Répartition par Type de Client
-            </Typography>
-            <ResponsiveContainer width="100%" height={300}>
-              <PieChart>
-                <Pie
-                  data={[
-                    { name: 'Membres', value: stats.members || 0, color: '#0088FE' },
-                    { name: 'Entreprises', value: stats.entreprises || 0, color: '#00C49F' }
-                  ]}
-                  cx="50%"
-                  cy="50%"
-                  outerRadius={90}
-                  dataKey="value"
-                  label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                >
-                  {COLORS.map((color, index) => (
-                    <Cell key={`cell-${index}`} fill={color} />
-                  ))}
-                </Pie>
-                <RechartsTooltip />
-              </PieChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Grid>
-      </Grid>
-
-      
-
-      {/* Charts Row 3: Countries, Top Tags */}
-      <Grid container spacing={3} mb={4}>
-        {/* Countries */}
-        <Grid item xs={12} md={6}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2}>
-              Répartition par Pays (Top 10)
-            </Typography>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={Object.entries(stats.byPays || {})
-                .sort(([,a], [,b]) => b - a)
-                .slice(0, 10)
-                .map(([pays, count]) => ({ pays, count }))}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="pays" interval={0} angle={-20} textAnchor="end" height={60} />
-                <YAxis />
-                <RechartsTooltip />
-                <Bar dataKey="count" fill="#FFBB28" radius={[4,4,0,0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Grid>
-
-        {/* Top Tags */}
-        <Grid item xs={12} md={6}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2}>
-              Top Tags (Top 15)
-            </Typography>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart data={(stats.topTags || []).map(t => ({ nom: t.nom, count: t.count }))}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="nom" interval={0} angle={-20} textAnchor="end" height={60} />
-                <YAxis />
-                <RechartsTooltip />
-                <Bar dataKey="count" fill="#FF8042" radius={[4,4,0,0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </Paper>
-        </Grid>
-      </Grid>
-
-      {/* Segments et Contacts Récents */}
-      <Grid container spacing={3}>
-        {/* Top Segments */}
-        <Grid item xs={12} md={6}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2} display="flex" alignItems="center">
-              <FilterListIcon sx={{ mr: 1 }} />
-              Top 5 des Segments
-            </Typography>
-            <List>
-              {getTopSegments().map((segment, index) => (
-                <React.Fragment key={segment.nom}>
-                  <ListItem>
-                    <ListItemAvatar>
-                      <Avatar sx={{ bgcolor: COLORS[index % COLORS.length] }}>
-                        {index + 1}
-                      </Avatar>
-                    </ListItemAvatar>
-                    <ListItemText
-                      primary={segment.nom}
-                      secondary={`${segment.nb_clients} clients`}
+      {/* Main Charts */}
+      <Grid container spacing={4}>
+        {/* Audience Growth Chart */}
+        <Grid item xs={12} md={8}>
+          <Typography variant="h6" sx={{ fontWeight: 700, mb: 3 }}>
+            Audience Growth (Last 30 Days)
+          </Typography>
+          <Box sx={{ p: 4, bgcolor: '#FFFFFF', border: '1px solid #bfc9cf', height: 400 }}>
+            {stats.data?.audience_metrics?.growth?.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={stats.data.audience_metrics.growth}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#bfc9cf" />
+                    <XAxis dataKey="date" tick={{ fill: '#8a9298', fontSize: 12 }} axisLine={false} tickLine={false} dy={10} />
+                    <YAxis tick={{ fill: '#8a9298', fontSize: 12 }} axisLine={false} tickLine={false} dx={-10} allowDecimals={false} />
+                    <RechartsTooltip 
+                        contentStyle={{ borderRadius: 0, border: '1px solid #bfc9cf', boxShadow: 'none' }}
                     />
-                    <Chip 
-                      label={segment.nb_clients} 
-                      color="primary" 
-                      variant="outlined"
-                      size="small"
-                    />
-                  </ListItem>
-                  {index < getTopSegments().length - 1 && <Divider />}
-                </React.Fragment>
-              ))}
-            </List>
-          </Paper>
+                    <Line type="monotone" dataKey="New Contacts" stroke="#0a84d6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2 }} activeDot={{ r: 6 }} />
+                </LineChart>
+                </ResponsiveContainer>
+            ) : (
+                <Box display="flex" justifyContent="center" alignItems="center" height="100%">
+                    <Typography color="text.secondary">Not enough data to display growth.</Typography>
+                </Box>
+            )}
+          </Box>
         </Grid>
 
-        {/* Contacts Récents */}
-        <Grid item xs={12} md={6}>
-          <Paper sx={{ p: 3, borderRadius: 3, boxShadow: 2 }}>
-            <Typography variant="h6" fontWeight={600} mb={2} display="flex" alignItems="center">
-              <PersonIcon sx={{ mr: 1 }} />
-              Contacts Récents
-            </Typography>
-            <List>
-              {getRecentContacts().map((contact, index) => (
-                <React.Fragment key={contact.id}>
-                  <ListItem>
-                    <ListItemAvatar>
-                      <Avatar sx={{ bgcolor: COLORS[index % COLORS.length] }}>
-                        {contact.prenom?.[0] || contact.nom?.[0] || '?'}
-                      </Avatar>
-                    </ListItemAvatar>
-                    <ListItemText
-                      primary={`${contact.prenom || ''} ${contact.nom || ''}`}
-                      secondary={`${contact.email || ''} • ${contact.ville || 'Ville non spécifiée'}`}
-                    />
-                    <Box display="flex" gap={1}>
-                      <Chip 
-                        label={contact.type_client || 'N/A'} 
-                        size="small" 
-                        variant="outlined"
-                        color={contact.type_client === 'membre' ? 'primary' : 'secondary'}
-                      />
-                      <IconButton size="small">
-                        <EditIcon fontSize="small" />
-                      </IconButton>
-                    </Box>
-                  </ListItem>
-                  {index < getRecentContacts().length - 1 && <Divider />}
-                </React.Fragment>
-              ))}
-            </List>
-          </Paper>
+        {/* Top Tags Bar Chart */}
+        <Grid item xs={12} md={4}>
+          <Typography variant="h6" sx={{ fontWeight: 700, mb: 3 }}>
+            Top Audience Tags
+          </Typography>
+          <Box sx={{ p: 4, bgcolor: '#FFFFFF', border: '1px solid #bfc9cf', height: 400 }}>
+             {stats.data?.audience_metrics?.top_tags?.length > 0 ? (
+                 <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={stats.data.audience_metrics.top_tags} layout="vertical" margin={{ top: 0, right: 30, left: 20, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="#bfc9cf" />
+                        <XAxis type="number" hide />
+                        <YAxis dataKey="nom" type="category" width={100} tick={{ fill: '#3b3f44', fontSize: 13, fontWeight: 500 }} axisLine={false} tickLine={false} />
+                        <RechartsTooltip cursor={{ fill: '#f5f7f9' }} contentStyle={{ borderRadius: 0, border: '1px solid #bfc9cf' }} />
+                        <Bar dataKey="count" name="Contacts" fill="#3b3f44" radius={[0, 4, 4, 0]} maxBarSize={30} />
+                    </BarChart>
+                 </ResponsiveContainer>
+             ) : (
+                <Box display="flex" justifyContent="center" alignItems="center" height="100%">
+                    <Typography color="text.secondary">No tags assigned yet.</Typography>
+                </Box>
+             )}
+          </Box>
         </Grid>
       </Grid>
     </Box>
   );
 };
 
-export default Dashboard; 
+export default Dashboard;
+ 

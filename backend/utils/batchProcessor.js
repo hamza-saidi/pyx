@@ -73,9 +73,12 @@ class BatchProcessor {
         const contact = createdContacts[i];
         const contactData = batch[i];
         
-        // Associate tags if present
+        // Associate tags if present - need to fetch Tag instances first
         if (contactData._tagIds && contactData._tagIds.length > 0) {
-          await contact.addTags(contactData._tagIds);
+          const tagInstances = await Tag.findAll({ where: { id: contactData._tagIds } });
+          if (tagInstances.length > 0) {
+            await contact.addTags(tagInstances);
+          }
         }
       }
       

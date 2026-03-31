@@ -1,10 +1,13 @@
 const nodemailer = require('nodemailer');
 const fetch = (...args) => import('node-fetch').then(module => module.default(...args));
+const fs = require('fs');
+const path = require('path');
 const { ClientSecretCredential } = require('@azure/identity');
 const { Client } = require('@microsoft/microsoft-graph-client');
 const { CampagneEmail, Contact, EnvoiEmail, StatistiqueCampagne, sequelize } = require('../models');
 const { Op } = require('sequelize');
 const emailConfig = require('../config/email');
+const { getPublicBaseUrl } = require('../utils/url');
 
 class EmailService {
   constructor() {
@@ -52,6 +55,256 @@ class EmailService {
     }
   }
 
+  // Replace local media URLs with CID inline attachments for Graph
+  _extractInlineImagesForGraph(html) {
+    try {
+      const uploadsDir = path.join(__dirname, '..', 'uploads');
+      const baseUrl = getPublicBaseUrl().replace(/\/+$/, '');
+      const regex = /<img\s+[^>]*src=["']([^"']+)["'][^>]*>/gi;
+      const attachments = [];
+      let next = html;
+      let match;
+      
+      while ((match = regex.exec(html)) !== null) {
+        const fullTag = match[0];
+        const url = match[1] || '';
+        
+        let safeName = null;
+        // Handle absolute local URLs
+        if (baseUrl && url.startsWith(baseUrl)) {
+          const pathPart = url.substring(baseUrl.length);
+          const mediaMatch = pathPart.match(/\/api\/(templates\/media|campagne\/attachments)\/([^"'\s?#]+)/);
+          if (mediaMatch) safeName = mediaMatch[2];
+        } 
+        // Handle relative URLs
+        else if (url.startsWith('/api/')) {
+          const mediaMatch = url.match(/\/api\/(templates\/media|campagne\/attachments)\/([^"'\s?#]+)/);
+          if (mediaMatch) safeName = mediaMatch[2];
+        }
+
+        if (!safeName) continue;
+
+        const filePath = path.join(uploadsDir, safeName);
+        if (!fs.existsSync(filePath)) {
+          console.warn(`[INLINE-GRAPH] File not found on disk: ${filePath}`);
+          continue;
+        }
+
+        const contentId = `img-${safeName.replace(/[^a-zA-Z0-9]/g, '')}`;
+        const data = fs.readFileSync(filePath).toString('base64');
+        
+        attachments.push({
+          '@odata.type': '#microsoft.graph.fileAttachment',
+          name: safeName,
+          isInline: true,
+          contentId,
+          contentBytes: data
+        });
+
+        console.log(`[INLINE-GRAPH] Inlining image: ${safeName} as ${contentId}`);
+
+        // Outlook Fix: Ensure width attribute exists and is numeric
+        let updatedTag = fullTag.replace(url, `cid:${contentId}`);
+        if (!updatedTag.includes(' width=')) {
+          const styleWidthMatch = updatedTag.match(/width:\s*(\d+)(px|%)/i);
+          if (styleWidthMatch) {
+            const val = styleWidthMatch[1];
+            // if percent, we'll use 600 as base (standard container)
+            const numericWidth = styleWidthMatch[2] === '%' ? Math.round(600 * (parseInt(val)/100)) : val;
+            updatedTag = updatedTag.replace('<img', `<img width="${numericWidth}"`);
+          } else {
+            updatedTag = updatedTag.replace('<img', `<img width="600"`);
+          }
+        }
+
+        next = next.replace(fullTag, updatedTag);
+      }
+      return { html: next, attachments };
+    } catch (error) {
+      console.error('Error extracting images for Graph:', error);
+      return { html, attachments: [] };
+    }
+  }
+
+  // General helper to inline local images for SMTP and fix Outlook-specific layout issues
+  _processImagesAndInlining(html) {
+    const attachments = [];
+    try {
+      const uploadsDir = path.join(__dirname, '..', 'uploads');
+      const baseUrl = getPublicBaseUrl().replace(/\/+$/, '');
+      const regex = /<img\s+[^>]*src=["']([^"']+)["'][^>]*>/gi;
+      let next = html;
+      let match;
+
+      while ((match = regex.exec(html)) !== null) {
+        const fullTag = match[0];
+        const url = match[1] || '';
+        
+        let safeName = null;
+        if (baseUrl && url.startsWith(baseUrl)) {
+          const pathPart = url.substring(baseUrl.length);
+          const mediaMatch = pathPart.match(/\/api\/(templates\/media|campagne\/attachments)\/([^"'\s?#]+)/);
+          if (mediaMatch) safeName = mediaMatch[2];
+        } else if (url.startsWith('/api/')) {
+          const mediaMatch = url.match(/\/api\/(templates\/media|campagne\/attachments)\/([^"'\s?#]+)/);
+          if (mediaMatch) safeName = mediaMatch[2];
+        }
+
+        if (!safeName) continue;
+
+        const filePath = path.join(uploadsDir, safeName);
+        if (!fs.existsSync(filePath)) {
+          console.warn(`[INLINE-SMTP] File not found on disk: ${filePath}`);
+          continue;
+        }
+
+        const contentId = `img-${safeName.replace(/[^a-zA-Z0-9]/g, '')}`;
+        console.log(`[INLINE-SMTP] Inlining image: ${safeName} as ${contentId}`);
+        attachments.push({
+          filename: safeName,
+          path: filePath,
+          cid: contentId
+        });
+
+        // Update tag: replace src with cid and ensure Outlook-compatible width
+        let updatedTag = fullTag.replace(/src=["']([^"']+)["']/i, `src="cid:${contentId}"`);
+        
+        // Outlook Fix: word renderer ignores max-width and percentage widths on images
+        // We inject a fixed width if possible
+        if (!updatedTag.includes(' width=')) {
+          const styleWidthMatch = updatedTag.match(/width:\s*(\d+)(px|%)/i);
+          if (styleWidthMatch) {
+            const val = styleWidthMatch[1];
+            // if percent, we'll use 600 as base (standard container)
+            const numericWidth = styleWidthMatch[2] === '%' ? Math.round(600 * (parseInt(val)/100)) : val;
+            updatedTag = updatedTag.replace('<img', `<img width="${numericWidth}"`);
+          }
+        }
+        
+        // Ensure display block for alignment
+        if (!updatedTag.includes('display:')) {
+          updatedTag = updatedTag.replace('style="', 'style="display:block;');
+        }
+
+        next = next.replace(fullTag, updatedTag);
+      }
+      return { html: next, attachments };
+    } catch (error) {
+      console.error('Error processing images for inlining:', error);
+      return { html, attachments: [] };
+    }
+  }
+
+  _getCampaignAttachments(campagne) {
+    try {
+      // Parser les paramètres si c'est une chaîne JSON
+      let parametres = campagne?.parametres;
+      if (typeof parametres === 'string') {
+        try {
+          parametres = JSON.parse(parametres);
+          console.log('[ATTACHMENTS] Parsed parametres from string');
+        } catch (e) {
+          console.error('[ATTACHMENTS] Error parsing parametres JSON:', e.message);
+          return [];
+        }
+      }
+      
+      const metas = parametres?.attachments;
+      if (!Array.isArray(metas) || !metas.length) {
+        console.log('[ATTACHMENTS] No attachments found in campagne.parametres.attachments');
+        return [];
+      }
+      
+      console.log(`[ATTACHMENTS] Found ${metas.length} attachment(s) in campagne ${campagne.id}`);
+      
+      return metas.map((meta, index) => {
+        try {
+          // Essayer plusieurs chemins possibles
+          const storedPath = meta?.storedPath || meta?.path || meta?.absolutePath;
+          if (!storedPath) {
+            console.warn(`[ATTACHMENTS] Attachment ${index} has no path:`, meta);
+            return null;
+          }
+          
+          // Normaliser le chemin - garder les backslashes pour Windows
+          let diskPath = storedPath;
+          
+          // Essayer le chemin tel quel (absolu)
+          if (fs.existsSync(diskPath)) {
+            console.log(`[ATTACHMENTS] Found attachment ${index} at absolute path: ${diskPath}`);
+          } else {
+            // Essayer avec path.resolve pour normaliser
+            const resolvedPath = path.resolve(storedPath);
+            if (fs.existsSync(resolvedPath)) {
+              diskPath = resolvedPath;
+              console.log(`[ATTACHMENTS] Found attachment ${index} at resolved path: ${diskPath}`);
+            } else {
+              // Essayer comme chemin relatif depuis le backend
+              const relativePath = path.join(__dirname, '..', storedPath);
+              if (fs.existsSync(relativePath)) {
+                diskPath = relativePath;
+                console.log(`[ATTACHMENTS] Found attachment ${index} at relative path: ${diskPath}`);
+              } else {
+                // Essayer dans le dossier uploads/campaign-attachments avec le nom de fichier
+                const filename = path.basename(storedPath);
+                const attachmentsDir = path.join(__dirname, '..', 'uploads', 'campaign-attachments');
+                const fallbackPath = path.join(attachmentsDir, filename);
+                if (fs.existsSync(fallbackPath)) {
+                  diskPath = fallbackPath;
+                  console.log(`[ATTACHMENTS] Found attachment ${index} in attachments dir: ${diskPath}`);
+                } else {
+                  // Dernière tentative: utiliser l'ID si disponible
+                  if (meta?.id) {
+                    const idPath = path.join(attachmentsDir, meta.id);
+                    if (fs.existsSync(idPath)) {
+                      diskPath = idPath;
+                      console.log(`[ATTACHMENTS] Found attachment ${index} by ID: ${diskPath}`);
+                    } else {
+                      console.error(`[ATTACHMENTS] Attachment ${index} not found at any path:`, {
+                        storedPath,
+                        resolvedPath,
+                        relativePath,
+                        fallbackPath,
+                        idPath,
+                        meta
+                      });
+                      return null;
+                    }
+                  } else {
+                    console.error(`[ATTACHMENTS] Attachment ${index} not found at any path:`, {
+                      storedPath,
+                      resolvedPath,
+                      relativePath,
+                      fallbackPath,
+                      meta
+                    });
+                    return null;
+                  }
+                }
+              }
+            }
+          }
+          
+          const buffer = fs.readFileSync(diskPath);
+          const attachment = {
+            name: meta?.name || meta?.filename || path.basename(diskPath),
+            mimeType: meta?.mimeType || meta?.mimeType || 'application/octet-stream',
+            content: buffer
+          };
+          
+          console.log(`[ATTACHMENTS] Successfully loaded attachment ${index}: ${attachment.name} (${buffer.length} bytes, ${attachment.mimeType})`);
+          return attachment;
+        } catch (e) {
+          console.error(`[ATTACHMENTS] Error loading attachment ${index}:`, e.message);
+          return null;
+        }
+      }).filter(Boolean);
+    } catch (e) {
+      console.error('[ATTACHMENTS] Error in _getCampaignAttachments:', e.message);
+      return [];
+    }
+  }
+
   async envoyerCampagne(campagneId) {
     try {
       const campagne = await CampagneEmail.findByPk(campagneId, {
@@ -63,9 +316,48 @@ class EmailService {
       if (!campagne) {
         throw new Error('Campagne non trouvée');
       }
+      
+      // Log pour déboguer les paramètres et pièces jointes
+      console.log(`[CAMPAGNE] Loading campagne ${campagneId}`);
+      console.log(`[CAMPAGNE] Parametres type:`, typeof campagne.parametres);
+      
+      // Parser les paramètres si c'est une chaîne JSON
+      let parametres = campagne.parametres;
+      if (typeof parametres === 'string') {
+        try {
+          parametres = JSON.parse(parametres);
+          console.log(`[CAMPAGNE] Parsed parametres from string`);
+        } catch (e) {
+          console.error(`[CAMPAGNE] Error parsing parametres:`, e.message);
+        }
+      }
+      
+      console.log(`[CAMPAGNE] Parametres (parsed):`, JSON.stringify(parametres, null, 2));
+      if (parametres?.attachments) {
+        console.log(`[CAMPAGNE] Attachments found:`, parametres.attachments.length);
+        parametres.attachments.forEach((att, idx) => {
+          console.log(`[CAMPAGNE] Attachment ${idx}:`, {
+            name: att.name,
+            storedPath: att.storedPath,
+            path: att.path,
+            absolutePath: att.absolutePath,
+            id: att.id
+          });
+        });
+      } else {
+        console.log(`[CAMPAGNE] No attachments in parametres`);
+      }
 
+      // Autoriser "envoyer maintenant" depuis un brouillon en le basculant automatiquement
       if (campagne.statut !== 'programmée') {
-        throw new Error('La campagne doit être programmée pour être envoyée');
+        if (campagne.statut === 'brouillon') {
+          await campagne.update({
+            statut: 'programmée',
+            date_programmation: campagne.date_programmation || new Date()
+          });
+        } else {
+          throw new Error('La campagne doit être programmée pour être envoyée');
+        }
       }
 
       // Mettre à jour le statut
@@ -180,6 +472,8 @@ class EmailService {
 
   async getDestinataires(campagne) {
     let contacts = [];
+    const { Op } = require('sequelize');
+    const { Segment, Tag } = require('../models');
 
     // Prendre en compte les paramètres d'audience stockés en base
     const audience = campagne.parametres?.audience;
@@ -188,13 +482,13 @@ class EmailService {
     const audienceWhere = campagne.parametres?.where;
 
     let baseWhere = { actif: true };
-    if (audience === 'all') {
+    if (audience === 'all' && !campagne.segment_id && !campagne.tags_ids) {
       return await Contact.findAll({ where: baseWhere });
     }
-    if (audience === 'category' && audienceCategoryId) {
+    if (audience === 'category' && audienceCategoryId && !campagne.segment_id && !campagne.tags_ids) {
       return await Contact.findAll({ where: { ...baseWhere, category_id: audienceCategoryId } });
     }
-    if (audience === 'distribution' && audienceDistributionId) {
+    if (audience === 'distribution' && audienceDistributionId && !campagne.segment_id && !campagne.tags_ids) {
       return await Contact.findAll({ where: { ...baseWhere, distribution_id: audienceDistributionId } });
     }
     if (audience === 'custom' && audienceWhere && typeof audienceWhere === 'object') {
@@ -213,35 +507,51 @@ class EmailService {
           ? (() => { try { return JSON.parse(campagne.tags_ids) || []; } catch { return []; } })()
           : []);
 
-    // Récupérer les contacts du segment
-    if (campagne.segment_id) {
-      const segment = await require('../models').Segment.findByPk(campagne.segment_id);
-      if (segment && segment.criteres) {
-        let criteres = segment.criteres;
-        if (typeof criteres === 'string') {
-          criteres = JSON.parse(criteres);
-        }
-        
-        let whereClause = { ...baseWhere };
-        
-        // Appliquer les critères du segment
-        Object.keys(criteres).forEach(key => {
-          if (criteres[key] !== '' && criteres[key] !== null) {
-            if (key === 'handicap_min' || key === 'handicap_max') {
-              // Gérer les ranges de handicap
-              if (key === 'handicap_min') {
-                whereClause.handicap = { [Op.gte]: criteres[key] };
-              } else if (key === 'handicap_max') {
-                whereClause.handicap = { ...whereClause.handicap, [Op.lte]: criteres[key] };
-              }
-            } else {
-              whereClause[key] = criteres[key];
-            }
-          }
-        });
+    // Construire la requête de manière unifiée (comme calculerDestinataires)
+    let whereClause = { ...baseWhere };
+    let include = [];
 
-        contacts = await Contact.findAll({ where: whereClause });
+    // PRIORITÉ: segment si fourni
+    if (campagne.segment_id) {
+      const segment = await Segment.findByPk(campagne.segment_id);
+      if (segment && segment.criteres) {
+        // Utiliser buildContactQueryFromCriteria depuis campagneController
+        const { buildContactQueryFromCriteria } = require('../controllers/campagneController');
+        const built = buildContactQueryFromCriteria(segment.criteres);
+        whereClause = { ...whereClause, ...built.where };
+        include = [...include, ...built.include];
       }
+    } else {
+      // Audience rapide sinon
+      if (audience === 'category' && audienceCategoryId) whereClause = { ...whereClause, category_id: audienceCategoryId };
+      if (audience === 'distribution' && audienceDistributionId) whereClause = { ...whereClause, distribution_id: audienceDistributionId };
+      if (audience === 'custom' && audienceWhere && typeof audienceWhere === 'object') Object.assign(whereClause, audienceWhere);
+    }
+
+    // Filtrer par tags si spécifiés (en plus du segment)
+    if (tagsIds && tagsIds.length > 0) {
+      include.push({ model: Tag, as: 'tags', where: { id: { [Op.in]: tagsIds } }, through: { attributes: [] }, required: true });
+    }
+
+    // Récupérer les contacts avec la requête unifiée
+    // SÉCURITÉ: On ne récupère des contacts que si une intention de ciblage est détectée
+    // (segment, tags, ou audience spécifique). Sinon, on attend les contactsIds manuels.
+    const hasTargeting = campagne.segment_id || (tagsIds && tagsIds.length > 0) || (audience && audience !== 'custom');
+    
+    if (hasTargeting) {
+      // On ne lance la requête que si on a des inclusions (tags) ou des filtres supplémentaires (where)
+      // Note: whereClause contient toujours { actif: true } au minimum.
+      if (include.length > 0 || Object.keys(whereClause).length > 1) {
+        contacts = await Contact.findAll({ where: whereClause, include, distinct: true });
+      } else if (audience === 'all') {
+        // Mode "Envoyer à tous" explicite
+        contacts = await Contact.findAll({ where: baseWhere });
+      }
+    }
+
+    // S'assurer que contacts est un tableau
+    if (!Array.isArray(contacts)) {
+      contacts = contacts ? [contacts] : [];
     }
 
     // Ajouter les contacts spécifiques
@@ -252,31 +562,16 @@ class EmailService {
           actif: true 
         }
       });
-      contacts = [...new Set([...contacts, ...contactsSpecifiques])];
+      // Utiliser les IDs pour dédupliquer
+      const existingIds = new Set(contacts.map(c => c.id));
+      const newContacts = Array.isArray(contactsSpecifiques) ? contactsSpecifiques : [];
+      const uniqueNew = newContacts.filter(c => !existingIds.has(c.id));
+      contacts = [...contacts, ...uniqueNew];
     }
 
-    // Filtrer par tags si spécifiés
-    if (tagsIds && tagsIds.length > 0) {
-      const contactsWithTags = await Contact.findAll({
-        include: [{
-          model: require('../models').Tag,
-          as: 'tags',
-          where: { id: { [Op.in]: tagsIds } },
-          through: { attributes: [] }
-        }],
-        where: baseWhere
-      });
-      
-      if (contacts.length > 0) {
-        // Intersection des contacts du segment et des tags
-        const contactIds = contacts.map(c => c.id);
-        contacts = contactsWithTags.filter(c => contactIds.includes(c.id));
-      } else {
-        contacts = contactsWithTags;
-      }
-    } else if (contacts.length === 0 && !segmentId && audience === 'all') {
-      // Fallback: audience custom/simple without segment or tags
-      contacts = await Contact.findAll({ where: baseWhere });
+    // S'assurer que le résultat final est un tableau
+    if (!Array.isArray(contacts)) {
+      contacts = contacts ? [contacts] : [];
     }
 
     // Appliquer la limite d'envois
@@ -320,6 +615,12 @@ class EmailService {
       return this.envoyerEmailViaGraph(campagne, envoi, htmlContent);
     }
 
+    const persistentAttachments = this._getCampaignAttachments(campagne);
+    console.log(`[EMAIL][SMTP] Sending email to ${envoi.email_destinataire} with ${persistentAttachments.length} attachment(s)`);
+    
+    const processed = this._processImagesAndInlining(htmlContent);
+    htmlContent = processed.html;
+
     const mailOptions = {
       from: emailConfig.from,
       to: envoi.email_destinataire,
@@ -331,7 +632,15 @@ class EmailService {
         'X-Campaign-ID': campagne.id,
         'X-Contact-ID': envoi.contact_id,
         'X-Tracking-Token': envoi.token_tracking
-      }
+      },
+      attachments: [
+        ...persistentAttachments.map(att => ({
+          filename: att.name,
+          content: att.content,
+          contentType: att.mimeType
+        })),
+        ...processed.attachments
+      ]
     };
 
     const info = await this.transporter.sendMail(mailOptions);
@@ -347,12 +656,26 @@ class EmailService {
     }
 
     const fromEmail = emailConfig.graph?.senderEmail || emailConfig.from;
+    const inline = this._extractInlineImagesForGraph(htmlContent);
+    const persistentAttachments = this._getCampaignAttachments(campagne);
+    console.log(`[EMAIL][GRAPH] Sending email to ${envoi.email_destinataire} with ${persistentAttachments.length} attachment(s)`);
+    
+    const graphAttachments = persistentAttachments.map(att => {
+      console.log(`[EMAIL][GRAPH] Attaching file: ${att.name} (${att.content.length} bytes, ${att.mimeType})`);
+      return {
+        '@odata.type': '#microsoft.graph.fileAttachment',
+        name: att.name,
+        isInline: false,
+        contentBytes: att.content.toString('base64'),
+        contentType: att.mimeType
+      };
+    });
     const message = {
       message: {
         subject: campagne.sujet,
         body: {
           contentType: 'HTML',
-          content: htmlContent
+          content: inline.html
         },
         from: {
           emailAddress: { address: fromEmail }
@@ -365,6 +688,10 @@ class EmailService {
           { name: 'X-Contact-ID', value: String(envoi.contact_id) },
           { name: 'X-Tracking-Token', value: envoi.token_tracking },
           ...Object.entries(emailConfig.headers || {}).map(([name, value]) => ({ name, value }))
+        ],
+        attachments: [
+          ...(inline.attachments || []),
+          ...graphAttachments
         ]
       },
       saveToSentItems: emailConfig.graph?.saveToSentItems !== false
@@ -402,6 +729,109 @@ class EmailService {
     }
   }
 
+  // Detect and convert Base64 images to physical files in uploads/
+  _convertBase64ImagesToFiles(html) {
+    try {
+      const base64Regex = /src=["']data:image\/([a-zA-Z]+);base64,([^"']+)["']/gi;
+      let match;
+      let processedHtml = html;
+      const uploadsDir = path.join(__dirname, '..', 'uploads');
+      
+      // Ensure uploads dir exists (should already exist but to be safe)
+      if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
+      while ((match = base64Regex.exec(html)) !== null) {
+        const fullMatch = match[0];
+        const ext = match[1] || 'png';
+        const base64Data = match[2];
+        
+        // Skip if base64 is too short (maybe a placeholder) or empty
+        if (base64Data.length < 50) continue;
+
+        const fileName = `auto-${Date.now()}-${Math.round(Math.random() * 1e9)}.${ext}`;
+        const filePath = path.join(uploadsDir, fileName);
+        
+        // Save to disk
+        fs.writeFileSync(filePath, Buffer.from(base64Data, 'base64'));
+        
+        // Replace with relative API URL (will be made absolute by _ensureAbsoluteUrls next)
+        const newUrl = `/api/templates/media/${fileName}`;
+        processedHtml = processedHtml.split(match[1] + ';base64,' + match[2]).join(newUrl); // Robust replacement for long strings
+        console.log(`[EMAIL] Auto-converted Base64 to file: ${fileName} (${Math.round(base64Data.length * 0.75 / 1024)} KB)`);
+      }
+      return processedHtml;
+    } catch (e) {
+      console.error('[EMAIL][ERR] Error converting Base64 images:', e);
+      return html;
+    }
+  }
+
+  // Detect and convert Base64 images to physical files in uploads/
+  _convertBase64ImagesToFiles(html) {
+    try {
+      const base64Regex = /src=["']data:image\/([a-zA-Z]+);base64,([^"']+)["']/gi;
+      let match;
+      let processedHtml = html;
+      const uploadsDir = path.join(__dirname, '..', 'uploads');
+      
+      // Ensure uploads dir exists
+      if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
+      while ((match = base64Regex.exec(html)) !== null) {
+        const fullMatch = match[0];
+        const ext = match[1] || 'png';
+        const base64Data = match[2];
+        
+        // Skip if base64 is too short or empty
+        if (base64Data.length < 50) continue;
+
+        const fileName = `auto-${Date.now()}-${Math.round(Math.random() * 1e9)}.${ext}`;
+        const filePath = path.join(uploadsDir, fileName);
+        
+        // Save to disk
+        fs.writeFileSync(filePath, Buffer.from(base64Data, 'base64'));
+        
+        // Replace with relative API URL (will be made absolute by _ensureAbsoluteUrls next)
+        const newUrl = `/api/templates/media/${fileName}`;
+        processedHtml = processedHtml.split(match[1] + ';base64,' + match[2]).join(newUrl);
+        console.log(`[EMAIL] Auto-converted Base64 to file: ${fileName} (${Math.round(base64Data.length * 0.75 / 1024)} KB)`);
+      }
+      return processedHtml;
+    } catch (e) {
+      console.error('[EMAIL][ERR] Error converting Base64 images:', e);
+      return html;
+    }
+  }
+
+  // Ensure all internal URLs (localhost or relative) are absolute production URLs
+  _ensureAbsoluteUrls(html) {
+    try {
+      // Get the production base URL (already verified to be robust)
+      const baseUrl = getPublicBaseUrl().replace(/\/+$/, '');
+      
+      if (!baseUrl) return html;
+
+      // 1. Replace localhost URLs: http://localhost:51000/api/... -> https://crm2.citrusgolfclub.com/api/...
+      // This handles any port and any path starting with /api/
+      const localhostPattern = /https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/api\/[^"'\s<>\)]+)/gi;
+      let processedHtml = html.replace(localhostPattern, (match, host, port, path) => {
+        return `${baseUrl}${path}`;
+      });
+
+      // 2. Replace relative paths: src="/api/..." -> src="https://crm2.citrusgolfclub.com/api/..."
+      // Covers src and href attributes for images, links, etc.
+      const relativePattern = /(src|href)=["'](\/(api|uploads|logo\.svg)[^"'\s<>\)]+)["']/gi;
+      processedHtml = processedHtml.replace(relativePattern, (match, attr, path) => {
+        return `${attr}="${baseUrl}${path}"`;
+      });
+      
+      return processedHtml;
+    } catch (error) {
+      console.error('Error ensuring absolute URLs:', error);
+      return html;
+    }
+  }
+
   async personnaliserContenu(contenu, envoi, campagne) {
     try {
       let html = contenu || '';
@@ -415,35 +845,119 @@ class EmailService {
         }
       } catch {}
       const fullname = [prenom, nom].filter(Boolean).join(' ').trim() || envoi.email_destinataire || '';
-      const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000');
+      const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
       const viewInBrowser = `${baseUrl}/view-email?token=${encodeURIComponent(envoi.token_tracking)}&campaign=${encodeURIComponent(campagne?.id || '')}`;
       const preferencesLink = `${baseUrl}/preferences?email=${encodeURIComponent(envoi.email_destinataire)}`;
+      const trackingOpenUrl = `${getPublicBaseUrl()}/api/tracking/open/${encodeURIComponent(envoi.token_tracking)}`;
+
+      // Support for additional contact fields
+      let ville = '';
+      let nationalite = '';
+      let sexe = '';
+      let handicap = '';
+      let type_client = '';
+      
+      try {
+        if (envoi.contact_id) {
+          const { Contact } = require('../models');
+          const contact = await Contact.findByPk(envoi.contact_id);
+          if (contact) {
+            ville = contact.ville || '';
+            nationalite = contact.nationalite || '';
+            sexe = contact.sexe || '';
+            handicap = contact.handicap !== null ? String(contact.handicap) : '';
+            type_client = contact.type_client || '';
+          }
+        }
+      } catch (e) {
+        console.error('Error fetching contact for merge tags:', e.message);
+      }
+
       html = html
         .replace(/\{\{prenom\}\}/g, prenom)
         .replace(/\{\{nom\}\}/g, nom)
         .replace(/\{\{fullname\}\}/g, fullname)
         .replace(/\{\{email\}\}/g, envoi.email_destinataire)
+        .replace(/\{\{ville\}\}/g, ville)
+        .replace(/\{\{nationalite\}\}/g, nationalite)
+        .replace(/\{\{sexe\}\}/g, sexe)
+        .replace(/\{\{handicap\}\}/g, handicap)
+        .replace(/\{\{type_client\}\}/g, type_client)
         .replace(/\{\{tracking_token\}\}/g, envoi.token_tracking)
         .replace(/\{\{unsubscribe_link\}\}/g, `${emailConfig.templates.unsubscribeUrl}?token=${envoi.token_tracking}`)
-        .replace(/\{\{tracking_pixel\}\}/g, `<img src="${emailConfig.templates.trackingPixelUrl}?token=${envoi.token_tracking}" width="1" height="1" style="display:none;" />`)
+        // Use the real tracking endpoint (avoid stale /tracking/pixel and avoid localhost in prod)
+        .replace(/\{\{tracking_pixel\}\}/g, `<img src="${trackingOpenUrl}" width="1" height="1" style="display:none;" />`)
         .replace(/\{\{view_in_browser_link\}\}/g, viewInBrowser)
         .replace(/\{\{preferences_link\}\}/g, preferencesLink);
 
-      // Injecter un footer standard si pas de lien de désabonnement détecté
+    // NEW: Automatic Optimization for Base64 (Prevents 10MB+ emails that Gmail marks as spam)
+    html = this._convertBase64ImagesToFiles(html);
+
+    // Ensure all internal URLs are absolute
+    html = this._ensureAbsoluteUrls(html);
+
+      // SAFE: Check if HTML is already a complete document structure
+      // This prevents wrapping emails that already have full HTML structure
+      const hasDoctype = /<!doctype\s+html/i.test(html);
+      const hasHtmlTag = /<\s*html[\s>]/i.test(html);
+      const hasBodyTag = /<\s*body[\s>]/i.test(html);
+      const isCompleteHtml = hasDoctype || (hasHtmlTag && hasBodyTag);
+      
+      // Prepare footer if needed (before wrapping so we can append it to fragments)
+      // Keep only the essential unsubscribe link visible; tracking for opens/clicks is handled separately.
       const hasUnsub = /unsubscribe_link|se désabonner|se desabonner|unsubscrib/i.test(html);
-      if (!hasUnsub) {
-        const footer = `
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px">
-            <tr><td align="center">
-              <p style="font-size:12px;color:#666;margin:0 0 6px">Voir dans le navigateur: <a href="${viewInBrowser}" style="color:#1976d2">ouvrir</a></p>
-              <p style="font-size:12px;color:#666;margin:0 0 6px">Gérer vos préférences: <a href="${preferencesLink}" style="color:#1976d2">préférences</a></p>
-              <p style="font-size:12px;color:#666;margin:0">Se désabonner: <a href="${emailConfig.templates.unsubscribeUrl}?token=${envoi.token_tracking}" style="color:#1976d2">cliquez ici</a></p>
-            </td></tr>
-          </table>
-        `.trim();
+      const footer = !hasUnsub ? `
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px">
+          <tr><td align="center">
+            <p style="font-size:12px;color:#666;margin:0">Se désabonner: <a href="${emailConfig.templates.unsubscribeUrl}?token=${envoi.token_tracking}" style="color:#1976d2">cliquez ici</a></p>
+          </td></tr>
+        </table>
+      `.trim() : null;
+      
+      // Only wrap HTML fragments (not complete documents) to ensure proper rendering
+      if (!isCompleteHtml && html.trim()) {
+        // Add footer to fragment before wrapping
+        if (footer) {
+          html += footer;
+        }
+        // Wrap fragment in a robust, Outlook-compatible HTML structure
+        html = `<!DOCTYPE html>
+<html lang="fr" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  <!--[if mso]>
+  <xml>
+    <o:OfficeDocumentSettings>
+      <o:AllowPNG/>
+      <o:PixelsPerInch>96</o:PixelsPerInch>
+    </o:OfficeDocumentSettings>
+  </xml>
+  <![endif]-->
+</head>
+<body style="margin:0;padding:0;font-family:Arial,sans-serif;background-color:#f4f4f4;">
+  <!--[if mso]>
+  <table role="presentation" width="600" align="center" style="margin:0 auto;background-color:#ffffff;">
+  <tr>
+  <td>
+  <![endif]-->
+  <div style="max-width:600px;margin:0 auto;background-color:#ffffff;padding:20px;">
+    ${html}
+  </div>
+  <!--[if mso]>
+  </td>
+  </tr>
+  </table>
+  <![endif]-->
+</body>
+</html>`;
+      } else if (footer) {
+        // For complete HTML documents, insert footer before closing body tag
         if (html.includes('</body>')) {
           html = html.replace('</body>', `${footer}</body>`);
         } else {
+          // If no body tag, append footer at the end
           html += footer;
         }
       }
@@ -472,7 +986,13 @@ class EmailService {
 
   // Ajouter un pixel de tracking pour les ouvertures
   ajouterPixelTracking(htmlContent, tokenTracking) {
-    const trackingPixel = `<img src="${process.env.BASE_URL || 'http://localhost:5000'}/api/tracking/open/${tokenTracking}" width="1" height="1" style="display:none;" />`;
+    // Avoid double-inserting if the template already contains the tracking pixel placeholder
+    try {
+      if (htmlContent && htmlContent.includes(`/api/tracking/open/${tokenTracking}`)) {
+        return htmlContent;
+      }
+    } catch {}
+    const trackingPixel = `<img src="${getPublicBaseUrl()}/api/tracking/open/${tokenTracking}" width="1" height="1" style="display:none;" />`;
     
     // Insérer le pixel avant la fermeture du body
     if (htmlContent.includes('</body>')) {
@@ -506,7 +1026,7 @@ class EmailService {
       } catch {}
       
       // Créer l'URL de tracking
-      const trackingUrl = `${process.env.BASE_URL || 'http://localhost:5000'}/api/tracking/click/${tokenTracking}?url=${encodeURIComponent(url)}`;
+      const trackingUrl = `${getPublicBaseUrl()}/api/tracking/click/${tokenTracking}?url=${encodeURIComponent(url)}`;
       
       return `<a ${beforeHref}href="${trackingUrl}"${afterHref}>`;
     });
@@ -652,6 +1172,45 @@ class EmailService {
     }
     if (!this.transporter) throw new Error('Transporteur SMTP non initialisé');
     const info = await this.transporter.sendMail({ from: emailConfig.from, to, subject, html });
+    return { success: true, messageId: info?.messageId };
+  }
+
+  // Send with attachments (array of { filename, path })
+  async sendWithAttachments(to, subject, html, attachments = []) {
+    const from = emailConfig.graph?.senderEmail || emailConfig.from;
+    if ((emailConfig.provider || 'smtp') === 'graph') {
+      if (!this.graphClient) throw new Error('Client Graph non initialisé');
+      // Inline images: convert <img src=".../api/templates/media/:name"> to CID attachments
+      const inline = this._extractInlineImagesForGraph(html);
+      const message = {
+        message: {
+          subject,
+          body: { contentType: 'HTML', content: inline.html },
+          from: { emailAddress: { address: from } },
+          toRecipients: [ { emailAddress: { address: to } } ],
+          attachments: [
+            // Inline images first
+            ...inline.attachments,
+            // Regular attachments (files uploaded in form)
+            ...await Promise.all((attachments || []).map(async f => ({
+              '@odata.type': '#microsoft.graph.fileAttachment',
+              name: f.filename || path.basename(f.path || 'file'),
+              isInline: false,
+              contentBytes: fs.existsSync(f.path) ? fs.readFileSync(f.path).toString('base64') : ''
+            })))
+          ]
+        },
+        saveToSentItems: emailConfig.graph?.saveToSentItems !== false
+      };
+      const userPath = emailConfig.graph?.senderUserId
+        ? `users/${emailConfig.graph.senderUserId}`
+        : (emailConfig.graph?.senderEmail || emailConfig.from ? `users/${emailConfig.graph?.senderEmail || emailConfig.from}` : null);
+      if (!userPath) throw new Error('Configuration Graph incomplète');
+      await this.graphClient.api(`/${userPath}/sendMail`).post(message);
+      return { success: true };
+    }
+    if (!this.transporter) throw new Error('Transporteur SMTP non initialisé');
+    const info = await this.transporter.sendMail({ from, to, subject, html, attachments });
     return { success: true, messageId: info?.messageId };
   }
 

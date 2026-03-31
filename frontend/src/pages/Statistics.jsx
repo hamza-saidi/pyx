@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchStatistics, fetchDashboard, fetchComparison, fetchSegmentStats } from '../features/statistics/statisticsSlice';
 import { fetchCampaigns } from '../features/campaigns/campaignsSlice';
@@ -33,11 +34,15 @@ const Statistics = () => {
   const { items: segments = [] } = useSelector((state) => state.segments || {});
   const { data, dashboard, comparison, segmentStats, loading, error } = useSelector((state) => state.statistics);
   
-  const [selectedCampaign, setSelectedCampaign] = useState('');
+  const [searchParams] = useSearchParams();
+  const initialTab = parseInt(searchParams.get('tab') || '0', 10);
+  const initialCampaignId = parseInt(searchParams.get('campaignId') || '', 10) || searchParams.get('campaignId') || '';
+
+  const [selectedCampaign, setSelectedCampaign] = useState(initialCampaignId);
   const [selectedSegment, setSelectedSegment] = useState('');
   const [selectedEvent, setSelectedEvent] = useState('');
   const [periode, setPeriode] = useState('30j');
-  const [activeTab, setActiveTab] = useState(0);
+  const [activeTab, setActiveTab] = useState(initialTab);
 
   useEffect(() => {
     dispatch(fetchCampaigns());
@@ -74,6 +79,28 @@ const Statistics = () => {
     if (variation > 0) return 'success.main';
     if (variation < 0) return 'error.main';
     return 'text.secondary';
+  };
+
+  const formatDateTime = (value) => value ? new Date(value).toLocaleString() : '—';
+  const getLastInteraction = (item) => item.date_clic || item.date_ouverture || item.date_envoi;
+  const formatStatusChip = (statut) => {
+    const colorMap = {
+      envoyé: 'default',
+      livré: 'default',
+      ouvert: 'success',
+      cliqué: 'warning',
+      erreur: 'error',
+      bounce: 'error',
+      spam: 'error'
+    };
+    return (
+      <Chip
+        label={statut || '—'}
+        size="small"
+        color={colorMap[statut] || 'default'}
+        sx={{ textTransform: 'capitalize' }}
+      />
+    );
   };
 
   const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8'];
@@ -400,70 +427,145 @@ const Statistics = () => {
           </FormControl>
 
           {data && (
-            <Grid container spacing={3}>
-              <Grid item xs={12} md={6}>
-                <Card>
-                  <CardHeader title="Métriques de base" />
-                  <CardContent>
-                    <Box>
-                      <Box display="flex" justifyContent="space-between" mb={2}>
-                        <Typography>Envoyés</Typography>
-                        <Typography variant="h6" color="primary">
-                          {data.stats_en_temps_reel?.envoyes || 0}
-                        </Typography>
-                      </Box>
-                      <Box display="flex" justifyContent="space-between" mb={2}>
-                        <Typography>Ouverts</Typography>
-                        <Typography variant="h6" color="success">
-                          {data.stats_en_temps_reel?.ouverts || 0}
-                        </Typography>
-                      </Box>
-                      <Box display="flex" justifyContent="space-between" mb={2}>
-                        <Typography>Clics</Typography>
-                        <Typography variant="h6" color="warning">
-                          {data.stats_en_temps_reel?.clics || 0}
-                        </Typography>
-                      </Box>
-                      <Box display="flex" justifyContent="space-between">
-                        <Typography>Erreurs</Typography>
-                        <Typography variant="h6" color="error">
-                          {data.stats_en_temps_reel?.erreurs || 0}
-                        </Typography>
-                      </Box>
-                    </Box>
-                  </CardContent>
-                </Card>
+            <Box>
+              <Grid container spacing={3} mb={3}>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Card>
+                    <CardContent>
+                      <Typography color="text.secondary" gutterBottom>Ouverts</Typography>
+                      <Typography variant="h4">{data.stats_en_temps_reel?.ouverts || 0}</Typography>
+                      <Typography variant="body2" color="text.secondary">sur {data.stats_en_temps_reel?.envoyes || 0} envois</Typography>
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Card>
+                    <CardContent>
+                      <Typography color="text.secondary" gutterBottom>Clics</Typography>
+                      <Typography variant="h4">{data.stats_en_temps_reel?.clics || 0}</Typography>
+                      <Typography variant="body2" color="text.secondary">Interactions enregistrées</Typography>
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Card>
+                    <CardContent>
+                      <Typography color="text.secondary" gutterBottom>Taux d'ouverture</Typography>
+                      <Typography variant="h4">
+                        {data.stats_en_temps_reel?.taux_ouverture || 0}%
+                      </Typography>
+                      <LinearProgress 
+                        variant="determinate" 
+                        value={parseFloat(data.stats_en_temps_reel?.taux_ouverture || 0)} 
+                        sx={{ mt: 2, height: 6, borderRadius: 3 }}
+                      />
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Card>
+                    <CardContent>
+                      <Typography color="text.secondary" gutterBottom>Taux de clic</Typography>
+                      <Typography variant="h4">
+                        {data.stats_en_temps_reel?.taux_clic || 0}%
+                      </Typography>
+                      <LinearProgress 
+                        variant="determinate" 
+                        value={parseFloat(data.stats_en_temps_reel?.taux_clic || 0)} 
+                        color="success"
+                        sx={{ mt: 2, height: 6, borderRadius: 3 }}
+                      />
+                    </CardContent>
+                  </Card>
+                </Grid>
               </Grid>
-              <Grid item xs={12} md={6}>
-                <Card>
-                  <CardHeader title="Taux de performance" />
-                  <CardContent>
-                    <ResponsiveContainer width="100%" height={200}>
-                      <PieChart>
-                        <Pie
-                          data={[
-                            { name: 'Ouverts', value: data.stats_en_temps_reel?.ouverts || 0 },
-                            { name: 'Clics', value: data.stats_en_temps_reel?.clics || 0 },
-                            { name: 'Non ouverts', value: (data.stats_en_temps_reel?.envoyes || 0) - (data.stats_en_temps_reel?.ouverts || 0) }
-                          ]}
-                          cx="50%"
-                          cy="50%"
-                          outerRadius={60}
-                          fill="#8884d8"
-                          dataKey="value"
-                          label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                        >
-                          <Cell fill="#82ca9d" />
-                          <Cell fill="#ffc658" />
-                          <Cell fill="#ff7300" />
-                        </Pie>
-                        <Tooltip />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </CardContent>
-                </Card>
+
+              <Grid container spacing={3} mb={3}>
+                <Grid item xs={12} md={8}>
+                  <Card>
+                    <CardHeader title="Activité quotidienne" />
+                    <CardContent>
+                      <ResponsiveContainer width="100%" height={280}>
+                        <AreaChart data={data.timeline || []}>
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis dataKey="date" />
+                          <YAxis allowDecimals={false} />
+                          <RechartsTooltip />
+                          <Legend />
+                          <Area type="monotone" dataKey="envoyes" name="Envoyés" stroke="#8884d8" fill="#8884d8" fillOpacity={0.2} />
+                          <Area type="monotone" dataKey="ouverts" name="Ouverts" stroke="#82ca9d" fill="#82ca9d" fillOpacity={0.3} />
+                          <Area type="monotone" dataKey="clics" name="Clics" stroke="#ffc658" fill="#ffc658" fillOpacity={0.4} />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} md={4}>
+                  <Card sx={{ height: '100%' }}>
+                    <CardHeader title="Contacts les plus engagés" />
+                    <CardContent>
+                      {data.top_contacts && data.top_contacts.length > 0 ? (
+                        data.top_contacts.map((contact) => (
+                          <Box key={contact.id} mb={2}>
+                            <Typography variant="subtitle2">{contact.nom}</Typography>
+                            <Typography variant="body2" color="text.secondary">{contact.email}</Typography>
+                            <Box display="flex" justifyContent="space-between" mt={1}>
+                              <Typography variant="caption">Ouvertures: {contact.nombre_ouvertures || 0}</Typography>
+                              <Typography variant="caption">Clics: {contact.nombre_clics || 0}</Typography>
+                            </Box>
+                          </Box>
+                        ))
+                      ) : (
+                        <Typography variant="body2" color="text.secondary">
+                          Pas encore d'activité sur cette campagne.
+                        </Typography>
+                      )}
+                    </CardContent>
+                  </Card>
+                </Grid>
               </Grid>
-            </Grid>
+
+              <Card>
+                <CardHeader
+                  title="Activité des contacts"
+                  subheader="Dernières interactions suite à la campagne"
+                />
+                <CardContent>
+                  {data.contact_activity && data.contact_activity.length > 0 ? (
+                    <TableContainer>
+                      <Table size="small">
+                        <TableHead>
+                          <TableRow>
+                            <TableCell>Contact</TableCell>
+                            <TableCell>Email</TableCell>
+                            <TableCell>Dernière action</TableCell>
+                            <TableCell>Ouvertures</TableCell>
+                            <TableCell>Clics</TableCell>
+                            <TableCell>Statut</TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {data.contact_activity.slice(0, 15).map((activity) => (
+                            <TableRow key={activity.id}>
+                              <TableCell>{activity.nom}</TableCell>
+                              <TableCell>{activity.email}</TableCell>
+                              <TableCell>{formatDateTime(getLastInteraction(activity))}</TableCell>
+                              <TableCell>{activity.nombre_ouvertures || 0}</TableCell>
+                              <TableCell>{activity.nombre_clics || 0}</TableCell>
+                              <TableCell>{formatStatusChip(activity.statut)}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  ) : (
+                    <Typography variant="body2" color="text.secondary">
+                      Aucune interaction enregistrée pour cette campagne pour le moment.
+                    </Typography>
+                  )}
+                </CardContent>
+              </Card>
+            </Box>
           )}
         </Box>
       )}

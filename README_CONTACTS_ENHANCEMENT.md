@@ -202,4 +202,26 @@ Authorization: Bearer <token>
 - **Scheduled imports**: Automated import from external sources
 - **Data validation**: Enhanced validation rules for imported data
 
+## One-Time Tag-Based Segments
+
+To bootstrap ready-to-use segments that group contacts by their tags (e.g. Agences, Tour Operators, Journalistes), run the helper script once the tags already exist in your database:
+
+```bash
+cd backend
+node create-tag-based-segments.js
+```
+
+The script will create or refresh the following segments with matching tag IDs:
+
+| Segment | Matching tags (case-insensitive) |
+|---------|----------------------------------|
+| Agences | `agence`, `agences`, related variations |
+| TO (Tour Operators) | Tags starting with `TO `, `tour operator`, `tour opérateur`, etc. |
+| Tour Leaders | `tour leader`, `TL`, similar forms |
+| Journalistes | `journaliste`, `journalist`, `press` |
+| Golfeurs | `golf`, `golfeur`, `golfeuse` |
+| Abonnés | `abonné`, `abonne`, `subscriber` |
+
+You can adapt the matching rules inside `backend/create-tag-based-segments.js` and rerun the script whenever you need to refresh those groupings.
+
 

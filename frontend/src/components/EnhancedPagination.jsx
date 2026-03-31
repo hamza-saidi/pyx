@@ -28,7 +28,8 @@ const EnhancedPagination = ({
   pageSize,
   onPageChange,
   onPageSizeChange,
-  loading = false
+  loading = false,
+  itemLabel = 'contacts'
 }) => {
   const [jumpToPage, setJumpToPage] = useState('');
 
@@ -94,184 +95,162 @@ const EnhancedPagination = ({
   const pageNumbers = getPageNumbers();
 
   return (
-    <Paper 
-      elevation={2} 
+    <Box 
       sx={{ 
-        p: 2, 
-        mt: 2, 
-        borderRadius: 2,
-        background: 'linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%)'
+        p: 2.5, 
+        mt: 0, 
+        borderTop: '1px solid #bfc9cf',
+        bgcolor: '#FFFFFF',
+        display: 'flex',
+        flexDirection: { xs: 'column', md: 'row' },
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: 3
       }}
     >
-      <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={2}>
-        {/* Left side - Info and page size */}
-        <Box display="flex" alignItems="center" gap={2} flexWrap="wrap">
-          <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 500 }}>
-            Affichage {startItem}-{endItem} sur {totalItems} contacts
+      {/* Left side - Info and page size */}
+      <Box display="flex" alignItems="center" gap={3} flexWrap="wrap">
+        <Box display="flex" alignItems="center" gap={1}>
+          <Typography variant="body2" sx={{ fontWeight: 700, color: '#241C15', fontSize: 13 }}>
+            Affichage {startItem}-{endItem} sur {totalItems.toLocaleString()}
           </Typography>
-          
-          <Divider orientation="vertical" flexItem />
-          
-          <Box display="flex" alignItems="center" gap={1}>
-            <Typography variant="body2" color="text.secondary">
-              Par page:
-            </Typography>
-            <Select
-              value={pageSize}
-              onChange={(e) => onPageSizeChange(e.target.value)}
-              size="small"
-              sx={{ minWidth: 80, bgcolor: 'white' }}
-              disabled={loading}
-            >
-              <MenuItem value={25}>25</MenuItem>
-              <MenuItem value={50}>50</MenuItem>
-              <MenuItem value={100}>100</MenuItem>
-              <MenuItem value={200}>200</MenuItem>
-            </Select>
-          </Box>
         </Box>
-
-        {/* Right side - Navigation */}
-        <Box display="flex" alignItems="center" gap={1} flexWrap="wrap">
-          {/* Jump to page */}
-          <Box display="flex" alignItems="center" gap={1}>
-            <Typography variant="body2" color="text.secondary">
-              Aller à:
-            </Typography>
-            <TextField
-              size="small"
-              value={jumpToPage}
-              onChange={(e) => setJumpToPage(e.target.value)}
-              onKeyPress={handleKeyPress}
-              sx={{ width: 60, bgcolor: 'white' }}
-              disabled={loading}
-            />
-            <Button
-              size="small"
-              variant="outlined"
-              onClick={handleJumpToPage}
-              disabled={loading || !jumpToPage}
-              sx={{ minWidth: 'auto', px: 1 }}
-            >
-              OK
-            </Button>
-          </Box>
-
-          <Divider orientation="vertical" flexItem />
-
-          {/* Navigation buttons */}
-          <Stack direction="row" spacing={0.5}>
-            {/* First page */}
-            <Tooltip title="Première page">
-              <IconButton
-                onClick={() => onPageChange(1)}
-                disabled={currentPage <= 1 || loading}
-                size="small"
-                sx={{ 
-                  bgcolor: 'white',
-                  '&:hover': { bgcolor: '#e3f2fd' },
-                  '&:disabled': { bgcolor: '#f5f5f5' }
-                }}
-              >
-                <FirstPage fontSize="small" />
-              </IconButton>
-            </Tooltip>
-
-            {/* Previous page */}
-            <Tooltip title="Page précédente">
-              <IconButton
-                onClick={() => onPageChange(currentPage - 1)}
-                disabled={currentPage <= 1 || loading}
-                size="small"
-                sx={{ 
-                  bgcolor: 'white',
-                  '&:hover': { bgcolor: '#e3f2fd' },
-                  '&:disabled': { bgcolor: '#f5f5f5' }
-                }}
-              >
-                <NavigateBefore fontSize="small" />
-              </IconButton>
-            </Tooltip>
-
-            {/* Page numbers */}
-            {pageNumbers.map((page, index) => (
-              <React.Fragment key={index}>
-                {page === '...' ? (
-                  <Typography 
-                    variant="body2" 
-                    sx={{ 
-                      px: 1, 
-                      py: 0.5, 
-                      display: 'flex', 
-                      alignItems: 'center',
-                      color: 'text.secondary'
-                    }}
-                  >
-                    ...
-                  </Typography>
-                ) : (
-                  <Button
-                    variant={currentPage === page ? "contained" : "outlined"}
-                    onClick={() => onPageChange(page)}
-                    disabled={loading}
-                    size="small"
-                    sx={{
-                      minWidth: 40,
-                      bgcolor: currentPage === page ? 'primary.main' : 'white',
-                      color: currentPage === page ? 'white' : 'text.primary',
-                      '&:hover': {
-                        bgcolor: currentPage === page ? 'primary.dark' : '#e3f2fd'
-                      }
-                    }}
-                  >
-                    {page}
-                  </Button>
-                )}
-              </React.Fragment>
-            ))}
-
-            {/* Next page */}
-            <Tooltip title="Page suivante">
-              <IconButton
-                onClick={() => onPageChange(currentPage + 1)}
-                disabled={currentPage >= totalPages || loading}
-                size="small"
-                sx={{ 
-                  bgcolor: 'white',
-                  '&:hover': { bgcolor: '#e3f2fd' },
-                  '&:disabled': { bgcolor: '#f5f5f5' }
-                }}
-              >
-                <NavigateNext fontSize="small" />
-              </IconButton>
-            </Tooltip>
-
-            {/* Last page */}
-            <Tooltip title="Dernière page">
-              <IconButton
-                onClick={() => onPageChange(totalPages)}
-                disabled={currentPage >= totalPages || loading}
-                size="small"
-                sx={{ 
-                  bgcolor: 'white',
-                  '&:hover': { bgcolor: '#e3f2fd' },
-                  '&:disabled': { bgcolor: '#f5f5f5' }
-                }}
-              >
-                <LastPage fontSize="small" />
-              </IconButton>
-            </Tooltip>
-          </Stack>
+        
+        <Box display="flex" alignItems="center" gap={1.5}>
+          <Typography variant="body2" sx={{ color: '#8a9298', fontSize: 13, fontWeight: 500 }}>
+            Lignes par page:
+          </Typography>
+          <Select
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(e.target.value)}
+            size="small"
+            sx={{ 
+              height: 32, 
+              minWidth: 70, 
+              fontSize: 13, 
+              fontWeight: 700,
+              bgcolor: 'white',
+              '& .MuiOutlinedInput-notchedOutline': { borderColor: '#bfc9cf' }
+            }}
+            disabled={loading}
+          >
+            <MenuItem value={25}>25</MenuItem>
+            <MenuItem value={50}>50</MenuItem>
+            <MenuItem value={100}>100</MenuItem>
+            <MenuItem value={200}>200</MenuItem>
+          </Select>
         </Box>
+      </Box>
+
+      {/* Center - Page numbers */}
+      <Stack direction="row" spacing={0.5} alignItems="center">
+        <IconButton
+          onClick={() => onPageChange(1)}
+          disabled={currentPage <= 1 || loading}
+          size="small"
+          sx={{ color: '#241C15', border: '1px solid #bfc9cf', borderRadius: 0, p: 0.5 }}
+        >
+          <FirstPage fontSize="small" />
+        </IconButton>
+        
+        <IconButton
+          onClick={() => onPageChange(currentPage - 1)}
+          disabled={currentPage <= 1 || loading}
+          size="small"
+          sx={{ color: '#241C15', border: '1px solid #bfc9cf', borderRadius: 0, p: 0.5, mr: 1 }}
+        >
+          <KeyboardArrowLeft fontSize="small" />
+        </IconButton>
+
+        {pageNumbers.map((page, index) => (
+          <React.Fragment key={index}>
+            {page === '...' ? (
+              <Typography variant="body2" sx={{ px: 1, color: '#8a9298', fontWeight: 700 }}>...</Typography>
+            ) : (
+              <Button
+                variant="text"
+                onClick={() => onPageChange(page)}
+                disabled={loading}
+                sx={{
+                  minWidth: 32,
+                  height: 32,
+                  p: 0,
+                  fontSize: 13,
+                  fontWeight: 700,
+                  borderRadius: 0,
+                  bgcolor: currentPage === page ? '#241C15' : 'transparent',
+                  color: currentPage === page ? '#FFFFFF' : '#241C15',
+                  border: '1px solid',
+                  borderColor: currentPage === page ? '#241C15' : '#bfc9cf',
+                  '&:hover': {
+                    bgcolor: currentPage === page ? '#241C15' : '#F5F7F9',
+                    borderColor: '#241C15'
+                  }
+                }}
+              >
+                {page}
+              </Button>
+            )}
+          </React.Fragment>
+        ))}
+
+        <IconButton
+          onClick={() => onPageChange(currentPage + 1)}
+          disabled={currentPage >= totalPages || loading}
+          size="small"
+          sx={{ color: '#241C15', border: '1px solid #bfc9cf', borderRadius: 0, p: 0.5, ml: 1 }}
+        >
+          <KeyboardArrowRight fontSize="small" />
+        </IconButton>
+
+        <IconButton
+          onClick={() => onPageChange(totalPages)}
+          disabled={currentPage >= totalPages || loading}
+          size="small"
+          sx={{ color: '#241C15', border: '1px solid #bfc9cf', borderRadius: 0, p: 0.5 }}
+        >
+          <LastPage fontSize="small" />
+        </IconButton>
       </Stack>
 
-      {/* Page info */}
-      <Box display="flex" justifyContent="center" mt={1}>
-        <Typography variant="caption" color="text.secondary">
-          Page {currentPage} sur {totalPages} • {totalItems.toLocaleString()} contacts au total
+      {/* Right side - Jump to */}
+      <Box display="flex" alignItems="center" gap={1.5}>
+        <Typography variant="body2" sx={{ color: '#8a9298', fontSize: 13, fontWeight: 500 }}>
+          Aller à:
         </Typography>
+        <TextField
+          size="small"
+          value={jumpToPage}
+          onChange={(e) => setJumpToPage(e.target.value)}
+          onKeyPress={handleKeyPress}
+          placeholder="N°"
+          sx={{ 
+            width: 50, 
+            '& .MuiInputBase-input': { p: '6px 8px', fontSize: 13, fontWeight: 700 },
+            '& .MuiOutlinedInput-notchedOutline': { borderColor: '#bfc9cf' }
+          }}
+          disabled={loading}
+        />
+        <Button
+          size="small"
+          variant="contained"
+          onClick={handleJumpToPage}
+          disabled={loading || !jumpToPage}
+          sx={{ 
+            minWidth: 'auto', 
+            height: 32, 
+            px: 2, 
+            bgcolor: '#241C15', 
+            borderRadius: 0,
+            fontSize: 12,
+            fontWeight: 700,
+            '&:hover': { bgcolor: '#000000' }
+          }}
+        >
+          OK
+        </Button>
       </Box>
-    </Paper>
+    </Box>
   );
 };
 

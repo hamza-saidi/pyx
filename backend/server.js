@@ -6,8 +6,12 @@ const app = require('./app'); // your current Express app
 const { sequelize } = require('./models');
 const { CampagneEmail } = require('./models');
 const emailService = require('./services/emailService');
+const cronService = require('./services/cronService');
 
 const PORT = process.env.PORT || 5000;
+
+// Initialize background automations
+cronService.initAutomations();
 
 // ----------------------------
 // Serve React frontend

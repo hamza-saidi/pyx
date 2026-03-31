@@ -1,7 +1,13 @@
 # Plesk Node.js Configuration - Root Directory Setup
 RewriteEngine On
 
+# Explicitly block access to sensitive files
+RedirectMatch 403 /\.env$
+RedirectMatch 403 /\.git/
+RedirectMatch 403 /\.log$
+
 # Handle React Router - serve index.html for all non-API routes
+# This is required for page refreshes to work on sub-pages like /login
 RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 RewriteCond %{REQUEST_URI} !^/api/
@@ -25,5 +31,8 @@ RewriteRule ^.*$ /index.html [L]
     ExpiresByType image/gif "access plus 1 year"
     ExpiresByType image/svg+xml "access plus 1 year"
 </IfModule>
+
+
+
 
 

@@ -16,22 +16,24 @@ import BarChartIcon from '@mui/icons-material/BarChart';
 import CakeIcon from '@mui/icons-material/Cake';
 import ArticleIcon from '@mui/icons-material/Article';
 import PeopleIcon from '@mui/icons-material/People';
+import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 
-const expandedWidth = 220;
-const collapsedWidth = 88;
+import AutorenewIcon from '@mui/icons-material/Autorenew';
+
+const expandedWidth = 260; // Slightly wider for Mailchimp feel
+const collapsedWidth = 80;
 
 const navItems = [
   { label: 'Dashboard', path: '/', icon: <BarChartIcon /> },
-  { label: 'Contacts', path: '/contacts', icon: <ContactsIcon /> },
+  { label: 'Audience', path: '/contacts', icon: <ContactsIcon /> }, // "Audience" is a Mailchimp term
   { label: 'Tags', path: '/tags', icon: <LabelIcon /> },
   { label: 'Segments', path: '/segments', icon: <GroupWorkIcon /> },
-  { label: 'Campagnes', path: '/campagnes', icon: <EmailIcon /> },
-  { label: 'Statistiques', path: '/statistics', icon: <BarChartIcon /> },
-  { label: 'Anniversaires', path: '/birthdays', icon: <CakeIcon /> },
-  { label: 'Modèles d’email', path: '/templates', icon: <ArticleIcon /> },
+  { label: 'Audience Health', path: '/health', icon: <AutoFixHighIcon /> },
+  { label: 'Campaigns', path: '/campagnes', icon: <EmailIcon /> },
+  { label: 'Automations', path: '/automations', icon: <AutorenewIcon /> },
 ];
 
-const adminNav = { label: 'Utilisateurs', path: '/users', icon: <PeopleIcon /> };
+const adminNav = { label: 'Admin Users', path: '/users', icon: <PeopleIcon /> };
 
 const MainLayout = ({ children }) => {
   const { user } = useSelector((state) => state.auth);
@@ -49,20 +51,17 @@ const MainLayout = ({ children }) => {
   };
 
   const drawerContent = (
-    <Box display="flex" flexDirection="column" height="100%">
-      <Toolbar sx={{ px: 2, justifyContent: 'space-between' }}>
-        <Box display="flex" alignItems="center" gap={1} sx={{ cursor: 'pointer', overflow: 'hidden' }} onClick={() => navigate('/') }>
-          <Box component="img" src="/logo.svg" alt="Pylon Pyx" sx={{ height: 28 }} />
+    <Box display="flex" flexDirection="column" height="100%" sx={{ bgcolor: '#3b3f44', color: '#FFFFFF' }}>
+      <Toolbar sx={{ px: 3, py: 4, justifyContent: 'space-between' }}>
+        <Box display="flex" alignItems="center" gap={2} sx={{ cursor: 'pointer', overflow: 'hidden' }} onClick={() => navigate('/') }>
+          <Box component="img" src="/logo.svg" alt="Pylon Pyx" sx={{ height: 32, filter: 'brightness(0) invert(1)' }} />
           {expanded && (
-            <Typography variant="subtitle1" fontWeight={700} noWrap>Pylon Pyx</Typography>
+            <Typography variant="h6" sx={{ fontFamily: 'Georgia, serif', color: '#0a84d6' }}>Pylon Pyx</Typography>
           )}
         </Box>
-        <IconButton size="small" onClick={handleToggleExpand} aria-label={expanded ? 'Réduire' : 'Agrandir'}>
-          {expanded ? <ChevronLeftIcon /> : <ChevronRightIcon />}
-        </IconButton>
       </Toolbar>
-      <Divider />
-      <List sx={{ px: expanded ? 1 : 0.5, pt: 1, pb: 0, flexGrow: 1 }}>
+      
+      <List sx={{ px: 2, flexGrow: 1 }}>
         {navItems.map((item) => {
           const active = location.pathname === item.path;
           return (
@@ -73,25 +72,29 @@ const MainLayout = ({ children }) => {
               to={item.path}
               selected={active}
               sx={{
-                borderRadius: 1.5,
-                mb: 0.5,
-                minHeight: 44,
-                px: expanded ? 1.5 : 1,
-                '&.Mui-selected': { bgcolor: 'action.selected' },
-                '&:hover': { bgcolor: 'action.hover' }
+                borderRadius: 0,
+                mb: 1,
+                minHeight: 48,
+                px: 2,
+                color: '#FFFFFF !important',
+                bgcolor: active ? '#0a84d6 !important' : 'transparent',
+                '&:hover': { bgcolor: active ? '#0a84d6' : 'rgba(255,255,255,0.1)' },
+                '& .MuiListItemIcon-root': { color: '#FFFFFF', minWidth: 40 },
+                '& .MuiListItemText-primary': { color: '#FFFFFF', fontWeight: active ? 700 : 500 }
               }}
             >
-              <ListItemIcon sx={{ minWidth: 0, mr: expanded ? 1.5 : 0, justifyContent: 'center' }}>
+              <ListItemIcon>
                 {expanded ? item.icon : (
                   <Tooltip title={item.label} placement="right">
                     <Box display="inline-flex">{item.icon}</Box>
                   </Tooltip>
                 )}
               </ListItemIcon>
-              {expanded && <ListItemText primary={item.label} />}
+              {expanded && <ListItemText primary={item.label} primaryTypographyProps={{ fontSize: 15 }} />}
             </ListItem>
           );
         })}
+        
         {user?.role === 'admin' && (
           <ListItem
             button
@@ -99,67 +102,92 @@ const MainLayout = ({ children }) => {
             component={Link}
             to={adminNav.path}
             selected={location.pathname === adminNav.path}
-            sx={{ borderRadius: 1.5, mb: 0.5, minHeight: 44, px: expanded ? 1.5 : 1, '&.Mui-selected': { bgcolor: 'action.selected' }, '&:hover': { bgcolor: 'action.hover' } }}
+            sx={{
+              borderRadius: 0,
+              mb: 1,
+              minHeight: 48,
+              px: 2,
+              color: '#FFFFFF !important',
+              bgcolor: location.pathname === adminNav.path ? '#0a84d6 !important' : 'transparent',
+              '&:hover': { bgcolor: location.pathname === adminNav.path ? '#0a84d6' : 'rgba(255,255,255,0.1)' },
+              '& .MuiListItemIcon-root': { color: '#FFFFFF', minWidth: 40 },
+              '& .MuiListItemText-primary': { color: '#FFFFFF', fontWeight: 600 }
+            }}
           >
-            <ListItemIcon sx={{ minWidth: 0, mr: expanded ? 1.5 : 0, justifyContent: 'center' }}>
+            <ListItemIcon>
               {expanded ? adminNav.icon : (
                 <Tooltip title={adminNav.label} placement="right">
                   <Box display="inline-flex">{adminNav.icon}</Box>
                 </Tooltip>
               )}
             </ListItemIcon>
-            {expanded && <ListItemText primary={adminNav.label} />}
+            {expanded && <ListItemText primary={adminNav.label} primaryTypographyProps={{ fontSize: 15 }} />}
           </ListItem>
         )}
       </List>
-      <Divider />
-      <Box p={expanded ? 2 : 1} display="flex" justifyContent={expanded ? 'flex-start' : 'center'}>
+
+      <Box p={3} sx={{ borderTop: '1px solid rgba(255,255,255,0.1)' }}>
         {expanded ? (
-          <Box width="100%">
-            <Typography variant="body2">Connecté en tant que :</Typography>
-            <Typography variant="subtitle2" noWrap>{user?.nom || user?.email}</Typography>
-            <Button fullWidth variant="outlined" color="secondary" size="small" sx={{ mt: 1 }} onClick={handleLogout}>
-              Déconnexion
+          <Box>
+            <Typography variant="caption" sx={{ color: '#bfc9cf', textTransform: 'uppercase', letterSpacing: 1, fontWeight: 700 }}>Account</Typography>
+            <Typography variant="subtitle2" noWrap sx={{ mt: 0.5, mb: 2, color: '#FFFFFF' }}>{user?.nom || user?.email}</Typography>
+            <Button 
+              fullWidth 
+              variant="contained" 
+              color="secondary" 
+              size="small" 
+              onClick={handleLogout}
+              sx={{ border: 'none', '&:hover': { border: 'none' } }}
+            >
+              Sign Out
             </Button>
           </Box>
         ) : (
-          <Tooltip title={user?.nom || user?.email || ''} placement="right">
-            <IconButton color="secondary" onClick={handleLogout} aria-label="Quitter">
+          <Tooltip title="Sign Out" placement="right">
+            <IconButton sx={{ color: '#FFFFFF' }} onClick={handleLogout}>
               <ExitToAppIcon />
             </IconButton>
           </Tooltip>
         )}
+        <IconButton 
+          onClick={handleToggleExpand} 
+          sx={{ color: '#FFFFFF', mt: 2, mx: 'auto', display: 'flex' }}
+        >
+          {expanded ? <ChevronLeftIcon /> : <ChevronRightIcon />}
+        </IconButton>
       </Box>
     </Box>
   );
 
   return (
-    <Box sx={{ display: 'flex' }}>
+    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: '#FFFFFF' }}>
       <Box
         component="nav"
         sx={{ width: { sm: expanded ? expandedWidth : collapsedWidth }, flexShrink: { sm: 0 } }}
-        aria-label="navigation principale"
       >
         <Drawer
           variant="temporary"
           open={mobileOpen}
           onClose={handleDrawerToggle}
           ModalProps={{ keepMounted: true }}
+          PaperProps={{ sx: { bgcolor: '#3b3f44', borderRight: 'none' } }}
           sx={{
             display: { xs: 'block', sm: 'none' },
-            '& .MuiDrawer-paper': { boxSizing: 'border-box', width: expandedWidth }
+            '& .MuiDrawer-paper': { boxSizing: 'border-box', width: expandedWidth, border: 'none' }
           }}
         >
           {drawerContent}
         </Drawer>
         <Drawer
           variant="permanent"
+          PaperProps={{ sx: { bgcolor: '#3b3f44', borderRight: 'none' } }}
           sx={{
             display: { xs: 'none', sm: 'block' },
             '& .MuiDrawer-paper': {
               boxSizing: 'border-box',
               width: expanded ? expandedWidth : collapsedWidth,
-              overflowX: 'hidden'
+              overflowX: 'hidden',
+              border: 'none'
             }
           }}
           open
@@ -169,7 +197,13 @@ const MainLayout = ({ children }) => {
       </Box>
       <Box
         component="main"
-        sx={{ flexGrow: 1, p: 3, width: { sm: `calc(100% - ${expanded ? expandedWidth : collapsedWidth}px)` } }}
+        sx={{ 
+          flexGrow: 1, 
+          p: { xs: 2, sm: 4, md: 6 }, // More whitespace
+          width: { sm: `calc(100% - ${expanded ? expandedWidth : collapsedWidth}px)` },
+          maxWidth: '1600px', // Prevent too wide layouts
+          mx: 'auto'
+        }}
       >
         <Outlet />
       </Box>

@@ -1,6 +1,60 @@
 const { CampagneEmail, Segment, Contact, Tag, StatistiqueCampagne, EnvoiEmail, Utilisateur, sequelize } = require('../models');
 const { Op } = require('sequelize');
 const emailService = require('../services/emailService');
+const path = require('path');
+const fs = require('fs');
+const { getPublicBaseUrl } = require('../utils/url');
+
+const ATTACHMENTS_DIR = path.join(__dirname, '..', 'uploads', 'campaign-attachments');
+function parseJsonField(raw, fallback = {}) {
+  if (!raw) return fallback;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return typeof parsed === 'object' && parsed !== null ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  if (typeof raw === 'object') return raw;
+  return fallback;
+}
+
+function parseAttachments(raw) {
+  if (!raw) return [];
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  if (Array.isArray(raw)) return raw;
+  return [];
+}
+
+// Ensure all internal URLs are absolute for both CRM UI and Emails
+function normalizeUrls(html, req) {
+  if (!html) return html;
+  try {
+    const baseUrl = getPublicBaseUrl(req).replace(/\/+$/, '');
+    if (!baseUrl) return html;
+
+    // 1. Replace localhost URLs: http://localhost:5000/api/... -> https://prod.com/api/...
+    const localhostPattern = /https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/api\/[^"'\s<>\)]+)/gi;
+    let processedHtml = html.replace(localhostPattern, (match, host, port, path) => `${baseUrl}${path}`);
+
+    // 2. Replace relative paths: src="/api/..." -> src="https://prod.com/api/..."
+    const relativePattern = /(src|href)=["'](\/(api|uploads|logo\.svg)[^"'\s<>\)]+)["']/gi;
+    processedHtml = processedHtml.replace(relativePattern, (match, attr, path) => `${attr}="${baseUrl}${path}"`);
+    
+    return processedHtml;
+  } catch (error) {
+    console.error('Error normalizing URLs:', error);
+    return html;
+  }
+}
 
 // Helper: build contact query from criteria (aligned with segments)
 function buildContactQueryFromCriteria(rawCriteres) {
@@ -156,8 +210,17 @@ const getAll = async (req, res) => {
       group: ['statut']
     });
 
+    // Normalize URLs in HTML content for preview in CRM UI
+    const campagnesNormalisees = campagnes.map(c => {
+      const data = c.toJSON();
+      if (data.contenu_html) {
+        data.contenu_html = normalizeUrls(data.contenu_html, req);
+      }
+      return data;
+    });
+
     res.json({
-      data: campagnes,
+      data: campagnesNormalisees,
       total: count,
       page: parseInt(page),
       totalPages: Math.ceil(count / limit),
@@ -239,8 +302,14 @@ const getOne = async (req, res) => {
       statsEnTempsReel.taux_clic = (statsEnTempsReel.clics / statsEnTempsReel.total_envois * 100).toFixed(2);
     }
 
+    // Normalize URLs for CRM UI preview
+    const data = campagne.toJSON();
+    if (data.contenu_html) {
+      data.contenu_html = normalizeUrls(data.contenu_html, req);
+    }
+
     res.json({
-      ...campagne.toJSON(),
+      ...data,
       stats_en_temps_reel: statsEnTempsReel
     });
   } catch (error) {
@@ -259,6 +328,7 @@ const create = async (req, res) => {
       titre, sujet, contenu_html, contenu_texte, type_campagne,
       date_programmation, segment_id, tags_ids, contacts_ids,
       parametres, priorite, limite_envois, test_ab,
+      attachments,
       // Nouveaux paramètres d'audience
       audience = 'custom', // 'all' | 'category' | 'distribution' | 'custom'
       category_id,
@@ -348,6 +418,9 @@ const create = async (req, res) => {
       }
     }
 
+    const baseParametres = parseJsonField(parametres, {});
+    const parsedAttachments = parseAttachments(attachments || baseParametres.attachments);
+
     // Créer la campagne
     const campagne = await CampagneEmail.create({
       titre: titre.trim(),
@@ -361,7 +434,7 @@ const create = async (req, res) => {
       tags_ids: tags_ids || [],
       contacts_ids: finalContactsIds,
       parametres: {
-        ...parametres,
+        ...baseParametres,
         test_ab: test_ab || false,
         version: 'A',
         created_at: new Date().toISOString(),
@@ -369,6 +442,7 @@ const create = async (req, res) => {
         category_id: audience === 'category' ? category_id : undefined,
         distribution_id: audience === 'distribution' ? distribution_id : undefined,
         where: audience === 'custom' ? where : undefined,
+        attachments: parsedAttachments,
         // Redonder les filtres même si audience non fournie
         category_id_fallback: category_id,
         distribution_id_fallback: distribution_id
@@ -471,6 +545,16 @@ const update = async (req, res) => {
       });
     }
 
+    if (updateData.parametres || updateData.attachments !== undefined) {
+      const baseParams = parseJsonField(updateData.parametres, campagne.parametres || {});
+      const parsedAttachments = updateData.attachments !== undefined
+        ? parseAttachments(updateData.attachments)
+        : parseAttachments(baseParams.attachments || campagne.parametres?.attachments);
+      baseParams.attachments = parsedAttachments;
+      updateData.parametres = baseParams;
+      delete updateData.attachments;
+    }
+
     // Mettre à jour
     await campagne.update(updateData);
     
@@ -517,9 +601,10 @@ const remove = async (req, res) => {
     }
 
     // Vérifier que la campagne peut être supprimée
-    if (['en_cours', 'envoyée'].includes(campagne.statut)) {
+    // Bloque uniquement les campagnes en cours d'envoi (les campagnes envoyées peuvent être supprimées)
+    if (campagne.statut === 'en_cours') {
       return res.status(400).json({ 
-        message: 'Impossible de supprimer une campagne en cours d\'envoi ou déjà envoyée' 
+        message: 'Impossible de supprimer une campagne en cours d\'envoi. Veuillez attendre la fin de l\'envoi.' 
       });
     }
 
@@ -738,19 +823,56 @@ const calculerDestinataires = async (req, res) => {
     if (tags_ids && tags_ids.length > 0) {
       console.log('Filtering by tags:', tags_ids);
       include.push({ model: Tag, as: 'tags', where: { id: { [Op.in]: tags_ids } }, through: { attributes: [] }, required: true });
-    } else if (!segment_id && audience === 'all') {
-      // keep whereClause as {actif:true} and empty include
+    }
+
+    // Extraction des emails directs s'ils sont fournis en brut (chaîne séparée par virgules ou tableau)
+    let directEmailsList = [];
+    if (req.body.direct_emails) {
+      directEmailsList = Array.isArray(req.body.direct_emails) 
+        ? req.body.direct_emails 
+        : String(req.body.direct_emails).split(',').map(e => e.trim()).filter(e => e && /.+@.+\..+/.test(e));
+    }
+
+    // Protection: Si on est en mode "all" ou "custom" mais qu'AUCUN critère n'est fourni
+    const hasAnyCriteria = segment_id || (tags_ids && tags_ids.length > 0) || (contacts_ids && contacts_ids.length > 0) || (directEmailsList.length > 0) || (where && Object.keys(where).length > 0);
+    
+    if (!hasAnyCriteria && audience !== 'all') {
+      return res.json({ nombre_destinataires: 0, contacts: [] });
     }
 
     // Compute count and sample without loading all
-    const count = await Contact.count({ where: whereClause, include, distinct: true });
-    const sample = await Contact.findAll({ where: whereClause, include, limit: 100 });
-    if (contacts_ids && contacts_ids.length > 0) {
-      const extra = await Contact.findAll({ where: { id: { [Op.in]: contacts_ids } } });
-      // Merge sample with extra and adjust count to include extras (ensure uniqueness)
+    let count = await Contact.count({ where: whereClause, include, distinct: true });
+    let sample = await Contact.findAll({ where: whereClause, include, limit: 100 });
+
+    // Fusionner avec les contacts_ids (ID existants) et direct_emails (emails bruts)
+    const allManualIds = new Set(contacts_ids || []);
+    
+    // Si on a des emails directs, on cherche s'ils correspondent à des contacts existants
+    if (directEmailsList.length > 0) {
+      const existants = await Contact.findAll({ where: { email: { [Op.in]: directEmailsList } }, attributes: ['id'] });
+      existants.forEach(c => allManualIds.add(c.id));
+      
+      // Les emails qui n'existent pas encore comptent aussi (ils seront créés à l'envoi)
+      const existantEmails = new Set(await Contact.findAll({ where: { email: { [Op.in]: directEmailsList } }, attributes: ['email'] }).then(res => res.map(r => r.email)));
+      const aCreerCount = directEmailsList.filter(e => !existantEmails.has(e)).length;
+      count += aCreerCount;
+    }
+
+    if (allManualIds.size > 0) {
+      const extra = await Contact.findAll({ where: { id: { [Op.in]: Array.from(allManualIds) } } });
       const sampleMap = new Map(sample.map(c => [c.id, c]));
       extra.forEach(c => sampleMap.set(c.id, c));
-      sample.splice(0, sample.length, ...Array.from(sampleMap.values()).slice(0, 100));
+      sample = Array.from(sampleMap.values()).slice(0, 100);
+      count = await Contact.count({ 
+        where: { 
+          [Op.or]: [
+            whereClause,
+            { id: { [Op.in]: Array.from(allManualIds) } }
+          ]
+        },
+        include: include.length > 0 ? include : undefined,
+        distinct: true 
+      }) + (directEmailsList.filter(e => !new Set(sample.map(s => s.email)).has(e)).length);
     }
 
     console.log('Final result - Total contacts:', contacts.length);
@@ -1071,6 +1193,39 @@ const getPerformancesParPeriode = async (req, res) => {
   }
 };
 
+const uploadAttachment = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ message: 'Fichier manquant' });
+    }
+    return res.json({
+      id: req.file.filename,
+      name: req.file.originalname || req.file.filename,
+      size: req.file.size,
+      mimeType: req.file.mimetype,
+      storedPath: req.file.path.replace(/\\/g, '/')
+    });
+  } catch (error) {
+    console.error('Erreur upload attachment:', error);
+    return res.status(500).json({ message: 'Erreur lors du téléversement de la pièce jointe', error: error.message });
+  }
+};
+
+const downloadAttachment = async (req, res) => {
+  try {
+    const safeName = path.basename(req.params.id || '');
+    if (!safeName) return res.status(400).send('Nom de fichier invalide');
+    const filePath = path.join(ATTACHMENTS_DIR, safeName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).send('Fichier introuvable');
+    }
+    res.sendFile(filePath);
+  } catch (error) {
+    console.error('Erreur download attachment:', error);
+    res.status(500).send('Erreur lors du téléchargement');
+  }
+};
+
 module.exports = {
   getAll,
   getOne,
@@ -1084,5 +1239,8 @@ module.exports = {
   calculerDestinataires,
   getStatistiques,
   dupliquer,
-  getPerformancesParPeriode
+  getPerformancesParPeriode,
+  uploadAttachment,
+  downloadAttachment,
+  buildContactQueryFromCriteria
 };

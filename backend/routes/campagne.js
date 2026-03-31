@@ -2,9 +2,31 @@ const express = require('express');
 const router = express.Router();
 const campagneController = require('../controllers/campagneController');
 const { authenticateToken } = require('../middleware/auth');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+
+const attachmentDir = path.join(__dirname, '..', 'uploads', 'campaign-attachments');
+if (!fs.existsSync(attachmentDir)) {
+  fs.mkdirSync(attachmentDir, { recursive: true });
+}
+
+const attachmentStorage = multer.diskStorage({
+  destination: attachmentDir,
+  filename: (req, file, cb) => {
+    const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
+    const ext = path.extname(file.originalname || '');
+    cb(null, `${unique}${ext}`);
+  }
+});
+const uploadAttachment = multer({ storage: attachmentStorage });
 
 // Toutes les routes nécessitent une authentification
 router.use(authenticateToken);
+
+// Upload attachment
+router.post('/attachments', authenticateToken, uploadAttachment.single('file'), campagneController.uploadAttachment);
+router.get('/attachments/:id', authenticateToken, campagneController.downloadAttachment);
 
 // Récupérer toutes les campagnes (avec pagination et filtres)
 router.get('/', campagneController.getAll);

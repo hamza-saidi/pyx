@@ -1,9 +1,9 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import axios from '../../api/axios';
 
-export const fetchContacts = createAsyncThunk('contacts/fetchAll', async ({ page = 1, limit = 25, search = '', categoryId = '', distributionId = '', tagIds = '', segmentIds = '' } = {}, thunkAPI) => {
+export const fetchContacts = createAsyncThunk('contacts/fetchAll', async (params = {}, thunkAPI) => {
   try {
-    const res = await axios.get(`/contacts`, { params: { page, limit, search, categoryId, distributionId, tagIds, segmentIds } });
+    const res = await axios.get(`/contacts`, { params });
     return res.data;
   } catch (err) {
     return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur chargement contacts');
@@ -74,6 +74,7 @@ export const removeTagFromContact = createAsyncThunk('contacts/removeTag', async
     return thunkAPI.rejectWithValue(err.response?.data?.message || 'Erreur suppression tag');
   }
 });
+
 
 const contactsSlice = createSlice({
   name: 'contacts',
@@ -146,7 +147,7 @@ const contactsSlice = createSlice({
         if (contact && contact.tags) {
           contact.tags = contact.tags.filter(t => t.id !== action.payload.tagId);
         }
-      });
+      })
   },
 });
 

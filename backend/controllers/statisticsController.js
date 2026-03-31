@@ -49,6 +49,7 @@ exports.getByCampaign = async (req, res) => {
       where: { campagne_id: campaignId },
       attributes: [
         'id',
+        'contact_id',
         'email_destinataire',
         'statut',
         'date_envoi',
@@ -57,8 +58,48 @@ exports.getByCampaign = async (req, res) => {
         'nombre_ouvertures',
         'nombre_clics'
       ],
-      limit: 50 // Limiter pour éviter les réponses trop lourdes
+      include: [
+        {
+          model: Contact,
+          as: 'contact',
+          attributes: ['id', 'prenom', 'nom', 'email']
+        }
+      ]
     });
+
+    const timelineMap = new Map();
+    const addTimeline = (date, key) => {
+      if (!date) return;
+      const day = new Date(date).toISOString().split('T')[0];
+      if (!timelineMap.has(day)) {
+        timelineMap.set(day, { date: day, envoyes: 0, ouverts: 0, clics: 0 });
+      }
+      timelineMap.get(day)[key] += 1;
+    };
+
+    const contactActivity = envois.map((envoi) => {
+      addTimeline(envoi.date_envoi, 'envoyes');
+      addTimeline(envoi.date_ouverture, 'ouverts');
+      addTimeline(envoi.date_clic, 'clics');
+      const fullName = [envoi.contact?.prenom, envoi.contact?.nom].filter(Boolean).join(' ').trim();
+      return {
+        id: envoi.id,
+        contact_id: envoi.contact_id,
+        email: envoi.email_destinataire,
+        nom: fullName || envoi.contact?.email || envoi.email_destinataire,
+        statut: envoi.statut,
+        date_envoi: envoi.date_envoi,
+        date_ouverture: envoi.date_ouverture,
+        date_clic: envoi.date_clic,
+        nombre_ouvertures: envoi.nombre_ouvertures,
+        nombre_clics: envoi.nombre_clics
+      };
+    });
+
+    const timeline = Array.from(timelineMap.values()).sort((a, b) => new Date(a.date) - new Date(b.date));
+    const topContacts = [...contactActivity]
+      .sort((a, b) => (b.nombre_clics + b.nombre_ouvertures) - (a.nombre_clics + a.nombre_ouvertures))
+      .slice(0, 10);
 
     res.json({
       campagne: {
@@ -71,7 +112,10 @@ exports.getByCampaign = async (req, res) => {
       },
       statistiques: stats,
       stats_en_temps_reel: statsEnTempsReel,
-      envois: envois.slice(0, 50) // Limiter pour éviter les réponses trop lourdes
+      envois: contactActivity.slice(0, 100),
+      timeline,
+      top_contacts: topContacts,
+      contact_activity: contactActivity.slice(0, 200)
     });
   } catch (err) {
     console.error('Erreur getByCampaign:', err);
@@ -183,6 +227,64 @@ exports.getDashboard = async (req, res) => {
     const tauxOuverture = envoisEnvoyes > 0 ? (envoisOuverts / envoisEnvoyes * 100).toFixed(2) : 0;
     const tauxClic = envoisEnvoyes > 0 ? (envoisClics / envoisEnvoyes * 100).toFixed(2) : 0;
 
+    // Métriques globales de l'Audience
+    const audience_total = await Contact.count();
+    const audience_actif = await Contact.count({ where: { actif: true } });
+
+    // Growth sur 30 jours
+    const thirtyDaysAgoGrowth = new Date(maintenant.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const growthDataRaw = await Contact.findAll({
+      where: { date_creation: { [Op.gte]: thirtyDaysAgoGrowth } },
+      attributes: [
+        [sequelize.fn('DATE', sequelize.col('date_creation')), 'date'],
+        [sequelize.fn('COUNT', sequelize.col('id')), 'count']
+      ],
+      group: [sequelize.fn('DATE', sequelize.col('date_creation'))],
+      order: [[sequelize.fn('DATE', sequelize.col('date_creation')), 'ASC']],
+      raw: true
+    });
+    
+    const growthMap = new Map();
+    for(let i=30; i>=0; i--) {
+        const d = new Date(maintenant.getTime() - i * 24 * 60 * 60 * 1000);
+        growthMap.set(d.toISOString().split('T')[0], 0);
+    }
+    growthDataRaw.forEach(row => {
+        const dStr = row.date;
+        const dateStr = dStr instanceof Date ? dStr.toISOString().split('T')[0] : 
+                        (typeof dStr === 'string' && dStr.length >= 10 ? dStr.substring(0, 10) : dStr);
+        if (growthMap.has(dateStr)) {
+            growthMap.set(dateStr, parseInt(row.count));
+        }
+    });
+    const audience_growth = Array.from(growthMap.entries()).map(([date, count]) => ({
+        date: date.substring(5), // MM-DD
+        "New Contacts": count
+    }));
+
+    // Top Tags globaux
+    const topTagsRaw = await Tag.findAll({
+      include: [{
+        model: Contact,
+        as: 'contacts',
+        attributes: [],
+        through: { attributes: [] }
+      }],
+      attributes: [
+        'nom',
+        [sequelize.fn('COUNT', sequelize.col('contacts.id')), 'contactCount']
+      ],
+      group: ['Tag.id', 'Tag.nom'],
+      order: [[sequelize.fn('COUNT', sequelize.col('contacts.id')), 'DESC']],
+      limit: 10,
+      subQuery: false,
+      raw: true
+    });
+    const audience_top_tags = topTagsRaw.map(t => ({
+      nom: t.nom,
+      count: parseInt(t.contactCount || 0)
+    }));
+
     res.json({
       periode,
       date_debut: dateDebut,
@@ -192,6 +294,12 @@ exports.getDashboard = async (req, res) => {
         total_envois: totalEnvois,
         total_contacts: totalContacts,
         total_evenements: totalEvenements
+      },
+      audience_metrics: {
+        total: audience_total,
+        actif: audience_actif,
+        growth: audience_growth,
+        top_tags: audience_top_tags
       },
       performance_email: {
         taux_ouverture: parseFloat(tauxOuverture),

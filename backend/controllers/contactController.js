@@ -1,7 +1,44 @@
-const { Contact, Tag, Note, Category, Distribution, Segment } = require('../models');
+const { Contact, Tag, Note, Category, Distribution, Segment, EnvoiEmail } = require('../models');
 const { parseFile, generateCsv, generateExcel } = require('../utils/csv');
 const BatchProcessor = require('../utils/batchProcessor');
 const { Op } = require('sequelize');
+const automationHookService = require('../services/automationHookService');
+
+// Helper: ensure tags from category/distribution are attached to a contact
+async function ensureCategoryDistributionTags(contact) {
+  await contact.reload({ include: [
+    { model: Category, as: 'category' },
+    { model: Distribution, as: 'distribution' },
+    { model: Tag, as: 'tags', through: { attributes: [] } }
+  ]});
+  const desiredTagNames = [];
+  if (contact.category && contact.category.nom) desiredTagNames.push(String(contact.category.nom).trim());
+  if (contact.distribution && contact.distribution.nom) desiredTagNames.push(String(contact.distribution.nom).trim());
+  if (desiredTagNames.length === 0) return [];
+  const existingTagNames = new Set((contact.tags || []).map(t => t.nom));
+  const addedTagNames = [];
+  for (const tagName of desiredTagNames) {
+    if (!tagName) continue;
+    if (existingTagNames.has(tagName)) continue;
+    const [tag] = await Tag.findOrCreate({ where: { nom: tagName }, defaults: { nom: tagName } });
+    await contact.addTag(tag);
+    addedTagNames.push(tagName);
+  }
+  return addedTagNames;
+}
+
+// Helper: ensure a specific tag is attached to a contact
+async function ensureTag(contact, tagName) {
+  if (!tagName) return [];
+  await contact.reload({ include: [
+    { model: Tag, as: 'tags', through: { attributes: [] } }
+  ]});
+  const existingTagNames = new Set((contact.tags || []).map(t => t.nom));
+  if (existingTagNames.has(tagName)) return [];
+  const [tag] = await Tag.findOrCreate({ where: { nom: tagName }, defaults: { nom: tagName } });
+  await contact.addTag(tag);
+  return [tagName];
+}
 
 // CRUD Contact
 exports.create = async (req, res) => {
@@ -16,6 +53,36 @@ exports.create = async (req, res) => {
     }
 
     const contact = await Contact.create(req.body);
+    
+    // Webhook: Contact created
+    automationHookService.processEvent('contact_added', { contact });
+    
+    try { 
+      let allAddedTagNames = [];
+      const catDistTags = await ensureCategoryDistributionTags(contact);
+      allAddedTagNames.push(...catDistTags);
+      
+      // Associate explicit tags if provided
+      if (Array.isArray(req.body.tags_id) && req.body.tags_id.length > 0) {
+        console.log(`[DEBUG] Adding tags ${req.body.tags_id} to contact ${contact.id}`);
+        await contact.addTags(req.body.tags_id);
+        const addedTags = await Tag.findAll({ where: { id: req.body.tags_id } });
+        allAddedTagNames.push(...addedTags.map(t => t.nom));
+      }
+      
+      // Add CMT2026 and Golfeurs Allemagne tags for public registrations
+      const isPublicRegistration = (req.path && req.path.includes('/public')) || 
+                                   (req.originalUrl && req.originalUrl.includes('/public'));
+      if (isPublicRegistration) {
+        allAddedTagNames.push(...(await ensureTag(contact, 'CMT2026')));
+        allAddedTagNames.push(...(await ensureTag(contact, 'Golfeurs Allemagne')));
+      }
+
+      if (allAddedTagNames.length > 0) {
+        automationHookService.processEvent('tag_added', { contact, tagNames: allAddedTagNames });
+      }
+    } catch(_) {}
+    
     res.status(201).json(contact);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -26,87 +93,155 @@ exports.create = async (req, res) => {
 exports.getAll = async (req, res) => {
   try {
     const {
-      tagIds, actif, nom, prenom, email, telephone, statut, ville, pays, entreprise, search, page = 1, limit = 25, sort = 'date_creation', order = 'DESC', categoryId, distributionId, segmentIds
+      tagIds, actif, nom, prenom, email, telephone, statut, ville, pays, entreprise, search, page = 1, limit = 25, sort = 'date_creation', order = 'DESC', categoryId, distributionId, segmentIds, filterRules, filterMatch
     } = req.query;
-    let where = {};
-    if (actif !== undefined && actif !== '') where.actif = actif === 'true' || actif === true || actif === 1 || actif === '1';
-    if (nom) where.nom = { [Op.like]: `%${nom}%` };
-    if (prenom) where.prenom = { [Op.like]: `%${prenom}%` };
-    if (email) where.email = { [Op.like]: `%${email}%` };
-    if (telephone) where.telephone = { [Op.like]: `%${telephone}%` };
-    if (statut) where.statut = statut;
-    if (ville) where.ville = { [Op.like]: `%${ville}%` };
-    if (pays) where.pays = { [Op.like]: `%${pays}%` };
-    if (entreprise) where.entreprise = { [Op.like]: `%${entreprise}%` };
-    // Filtrage serveur par catégorie / distribution
-    if (categoryId) where.category_id = categoryId;
-    if (distributionId) where.distribution_id = distributionId;
-    // Recherche intelligente sur tous les champs principaux
-    if (search && search.trim() !== '') {
-      where[Op.or] = [
-        { nom: { [Op.like]: `%${search}%` } },
-        { prenom: { [Op.like]: `%${search}%` } },
-        { email: { [Op.like]: `%${search}%` } },
-        { telephone: { [Op.like]: `%${search}%` } },
-        { ville: { [Op.like]: `%${search}%` } },
-        { entreprise: { [Op.like]: `%${search}%` } },
-        { home_club: { [Op.like]: `%${search}%` } },
-        { nationalite: { [Op.like]: `%${search}%` } },
-        { code_postal: { [Op.like]: `%${search}%` } },
-        { pays: { [Op.like]: `%${search}%` } },
-        { remarques: { [Op.like]: `%${search}%` } }
-      ];
+
+    console.log('[DEBUG] getAll contacts params:', { tagIds, search, filterRules, filterMatch });
+
+    const sequelize = Contact.sequelize;
+    const whereConditions = [];
+
+    // 1. Basic Filters
+    if (actif !== undefined && actif !== '') {
+      whereConditions.push({ actif: actif === 'true' || actif === true || actif === 1 || actif === '1' });
     }
-    let include = [
+    if (nom) whereConditions.push({ nom: { [Op.like]: `%${nom}%` } });
+    if (prenom) whereConditions.push({ prenom: { [Op.like]: `%${prenom}%` } });
+    if (email) whereConditions.push({ email: { [Op.like]: `%${email}%` } });
+    if (telephone) whereConditions.push({ telephone: { [Op.like]: `%${telephone}%` } });
+    if (statut) whereConditions.push({ statut });
+    if (ville) whereConditions.push({ ville: { [Op.like]: `%${ville}%` } });
+    if (pays) whereConditions.push({ pays: { [Op.like]: `%${pays}%` } });
+    if (entreprise) whereConditions.push({ entreprise: { [Op.like]: `%${entreprise}%` } });
+
+    // 2. Category / Distribution
+    if (categoryId) {
+      const list = Array.isArray(categoryId) ? categoryId : String(categoryId).split(',').filter(Boolean);
+      whereConditions.push({ category_id: list.length > 1 ? { [Op.in]: list } : list[0] });
+    }
+    if (distributionId) {
+      const list = Array.isArray(distributionId) ? distributionId : String(distributionId).split(',').filter(Boolean);
+      whereConditions.push({ distribution_id: list.length > 1 ? { [Op.in]: list } : list[0] });
+    }
+
+    // 3. Search
+    if (search && search.trim() !== '') {
+      const s = `%${search.trim()}%`;
+      whereConditions.push({
+        [Op.or]: [
+          { nom: { [Op.like]: s } },
+          { prenom: { [Op.like]: s } },
+          { email: { [Op.like]: s } },
+          { telephone: { [Op.like]: s } },
+          { ville: { [Op.like]: s } },
+          { entreprise: { [Op.like]: s } },
+          { pays: { [Op.like]: s } }
+        ]
+      });
+    }
+
+    // 4. Advanced filterRules
+    let rules = [];
+    if (filterRules) {
+      try { rules = typeof filterRules === 'string' ? JSON.parse(filterRules) : filterRules; } catch (e) { rules = []; }
+
+      if (Array.isArray(rules) && rules.length > 0) {
+        const ruleConditions = [];
+        for (const rule of rules) {
+          const { field, operator, value } = rule;
+          if (!field || !operator) continue;
+          let cond = null;
+
+          if (field === 'tags') {
+            const ids = Array.isArray(value) ? value : String(value).split(',').map(Number).filter(Boolean);
+            if (ids.length > 0) {
+              const subquery = `(SELECT ct.contact_id FROM contact_tag ct WHERE ct.tag_id IN (${ids.join(',')}))`;
+              cond = { id: { [operator === 'excludes' ? Op.notIn : Op.in]: sequelize.literal(subquery) } };
+            }
+          } else if (field === 'segments') {
+            const ids = Array.isArray(value) ? value : String(value).split(',').map(Number).filter(Boolean);
+            if (ids.length > 0) {
+              const segments = await Segment.findAll({ where: { id: { [Op.in]: ids } } });
+              const segmentConditions = segments.map(s => {
+                // Reuse the same logic to expand segment criteria
+                const { buildContactQueryFromCriteria } = require('./segmentController');
+                const { where } = buildContactQueryFromCriteria(s.criteres);
+                const hasConditions = where && (Object.keys(where).length > 0 || Object.getOwnPropertySymbols(where).length > 0);
+                return hasConditions ? where : null;
+              }).filter(Boolean);
+              
+              if (segmentConditions.length > 0) {
+                const innerMatch = filterMatch === 'any' ? Op.or : Op.and;
+                const segmentCond = { [innerMatch]: segmentConditions };
+                cond = operator === 'excludes' ? { [Op.not]: segmentCond } : segmentCond;
+              }
+            }
+          } else if (field === 'actif') {
+            const b = value === 'true' || value === true;
+            cond = { actif: operator === 'is' ? b : !b };
+          } else {
+            const op = operator === 'contains' ? Op.like : (operator === 'is_not' ? Op.not : Op.eq);
+            const val = operator === 'contains' ? `%${value}%` : value;
+            cond = { [field]: { [op]: val } };
+          }
+          if (cond) ruleConditions.push(cond);
+        }
+
+        if (ruleConditions.length > 0) {
+          const matchOp = filterMatch === 'any' ? Op.or : Op.and;
+          whereConditions.push({ [matchOp]: ruleConditions });
+        }
+      }
+    }
+
+    // 5. Explicit tagIds (intersection) or segmentIds (legacy support)
+    const hasTagRule = Array.isArray(rules) && rules.some(r => r.field === 'tags');
+    if (tagIds && !hasTagRule) {
+      const ids = String(tagIds).split(',').map(Number).filter(n => n > 0);
+      if (ids.length > 0) {
+        whereConditions.push({
+          id: {
+            [Op.in]: sequelize.literal(`(
+              SELECT ct.contact_id FROM contact_tag ct 
+              WHERE ct.tag_id IN (${ids.join(',')})
+              GROUP BY ct.contact_id 
+              HAVING COUNT(DISTINCT ct.tag_id) = ${ids.length}
+            )`)
+          }
+        });
+      }
+    }
+    const hasSegmentRule = Array.isArray(rules) && rules.some(r => r.field === 'segments');
+    if (segmentIds && !hasSegmentRule) {
+       // Only process if segments hasn't been handled via filterRules
+       const ids = String(segmentIds).split(',').map(Number).filter(n => n > 0);
+       if (ids.length > 0) {
+         const segments = await Segment.findAll({ where: { id: { [Op.in]: ids } } });
+         const segmentConditions = segments.map(s => {
+            let crit = s.criteres;
+            if (typeof crit === 'string') try { crit = JSON.parse(crit); } catch { crit = {}; }
+            const sw = {};
+            ['type_client','ville','nationalite','actif','category_id','distribution_id'].forEach(k => {
+              if (crit[k] !== undefined && crit[k] !== '') sw[k] = crit[k];
+            });
+             if (Array.isArray(crit.tag_ids) && crit.tag_ids.length > 0) {
+               sw.id = { [Op.in]: sequelize.literal(`(SELECT contact_id FROM contact_tag WHERE tag_id IN (${crit.tag_ids.join(',')}))`) };
+             }
+             return sw;
+          }).filter(c => (c && (Object.keys(c).length > 0 || Object.getOwnPropertySymbols(c).length > 0)));
+          if (segmentConditions.length > 0) whereConditions.push({ [Op.and]: segmentConditions });
+       }
+    }
+
+    const where = whereConditions.length > 0 ? { [Op.and]: whereConditions } : {};
+    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const include = [
       { model: Tag, as: 'tags', through: { attributes: [] } },
       { model: Note, as: 'notes' },
       { model: Category, as: 'category' },
       { model: Distribution, as: 'distribution' }
     ];
-    // Appliquer critères de segment si présent (supporte un seul id pour l'instant)
-    if (segmentIds) {
-      const segId = Array.isArray(segmentIds) ? segmentIds[0] : String(segmentIds).split(',')[0];
-      if (segId) {
-        const segment = await Segment.findByPk(segId);
-        if (segment && segment.criteres) {
-          let criteres = segment.criteres;
-          if (typeof criteres === 'string') {
-            try { criteres = JSON.parse(criteres); } catch { criteres = {}; }
-          }
-          const equalityKeys = ['type_client','ville','nationalite','category_id','distribution_id','statut','source','actif'];
-          equalityKeys.forEach((key) => {
-            const value = criteres[key];
-            if (Array.isArray(value) && value.length > 0) where[key] = { [Op.in]: value };
-            else if (value !== '' && value !== null && value !== undefined) where[key] = typeof value === 'string' ? value.trim() : value;
-          });
-          // Sexe normalisé
-          if (criteres.sexe) {
-            const v = String(criteres.sexe).trim().toLowerCase();
-            const males = new Set(['h','homme','male','m','masculin','man','men','garçon','garcon','monsieur']);
-            const females = new Set(['f','femme','female','feminin','féminin','feminine','woman','women','w','lady','girl','madame','mme','femmes']);
-            if (males.has(v)) where.sexe = { [Op.in]: ['Homme','H','M','Male','Masculin'] };
-            else if (females.has(v)) where.sexe = { [Op.in]: ['Femme','F','Female','Feminin','Féminin'] };
-            else if (v === 'autre' || v === 'other') where.sexe = 'Autre';
-            else where.sexe = criteres.sexe;
-          }
-          // Handicap range
-          if (criteres.handicap_min !== '' && criteres.handicap_min !== undefined && criteres.handicap_min !== null) {
-            where.handicap = { ...(where.handicap || {}), [Op.gte]: Number(criteres.handicap_min) };
-          }
-          if (criteres.handicap_max !== '' && criteres.handicap_max !== undefined && criteres.handicap_max !== null) {
-            where.handicap = { ...(where.handicap || {}), [Op.lte]: Number(criteres.handicap_max) };
-          }
-          // Tags in segment
-          if (Array.isArray(criteres.tag_ids) && criteres.tag_ids.length > 0) {
-            include.push({ model: Tag, as: 'tags', where: { id: { [Op.in]: criteres.tag_ids } }, through: { attributes: [] }, required: true });
-          }
-        }
-      }
-    }
-    if (tagIds) {
-      include[0].where = { id: tagIds.split(',') };
-    }
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+
     const { count, rows } = await Contact.findAndCountAll({
       where,
       include,
@@ -115,8 +250,58 @@ exports.getAll = async (req, res) => {
       order: [[sort, order]],
       distinct: true
     });
+    console.log('[DEBUG] Results found:', count);
     res.json({ total: count, page: parseInt(page), limit: parseInt(limit), data: rows });
   } catch (err) {
+    // Log the error for debugging tag/segment filtering issues
+    console.error('Error in getAll contacts:', err.message);
+    if (err.message && err.message.includes('Unknown column')) {
+      console.error('SQL Error - likely table alias issue. TagIds:', req.query.tagIds, 'SegmentIds:', req.query.segmentIds);
+    }
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// Contacts avec emails potentiellement obsolètes (basé sur les erreurs d'envoi)
+// GET /contacts/obsolete?days=90&minErrors=2
+exports.getObsoleteEmails = async (req, res) => {
+  try {
+    const days = Number(req.query.days || 90);
+    const minErrors = Number(req.query.minErrors || 2);
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const sequelize = Contact.sequelize;
+
+    const rows = await EnvoiEmail.findAll({
+      where: {
+        statut: 'erreur',
+        date_envoi: { [Op.gte]: since }
+      },
+      attributes: [
+        'contact_id',
+        [sequelize.fn('COUNT', sequelize.col('id')), 'nb_erreurs'],
+        [sequelize.fn('MAX', sequelize.col('date_envoi')), 'dernier_envoi']
+      ],
+      group: ['contact_id'],
+      having: sequelize.literal(`COUNT(id) >= ${minErrors}`)
+    });
+
+    const contactIds = rows.map(r => r.contact_id).filter(Boolean);
+    if (!contactIds.length) {
+      return res.json({ total: 0, data: [] });
+    }
+
+    const contacts = await Contact.findAll({
+      where: { id: { [Op.in]: contactIds } },
+      include: [
+        { model: Tag, as: 'tags', through: { attributes: [] } },
+        { model: Category, as: 'category' },
+        { model: Distribution, as: 'distribution' }
+      ]
+    });
+
+    res.json({ total: contacts.length, data: contacts });
+  } catch (err) {
+    console.error('Error getObsoleteEmails:', err);
     res.status(500).json({ message: err.message });
   }
 };
@@ -228,6 +413,14 @@ exports.update = async (req, res) => {
       }
     }
     await contact.update(req.body);
+    try { 
+      await ensureCategoryDistributionTags(contact);
+      // Update explicit tags if provided
+      if (Array.isArray(req.body.tags_id)) {
+        console.log(`[DEBUG] Syncing tags ${req.body.tags_id} for contact ${contact.id}`);
+        await contact.setTags(req.body.tags_id);
+      }
+    } catch(_) {}
     res.json(contact);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -284,6 +477,10 @@ exports.addTag = async (req, res) => {
     const tag = await Tag.findByPk(req.body.tagId);
     if (!contact || !tag) return res.status(404).json({ message: 'Contact ou tag non trouvé' });
     await contact.addTag(tag);
+    
+    // Webhook: Tag added
+    automationHookService.processEvent('tag_added', { contact, tagNames: [tag.nom] });
+    
     res.json({ message: 'Tag associé' });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -419,9 +616,15 @@ exports.importFile = async (req, res) => {
     });
     
     const existingEmailSet = new Set(existingEmails.map(c => c.email.toLowerCase()));
-    const updateExisting = (req.query.updateExisting === 'true') || (req.body && req.body.updateExisting === true);
+    const updateExisting = (req.query.updateExisting === 'true') || (req.body && String(req.body.updateExisting) === 'true');
     const newContacts = contacts.filter(c => !existingEmailSet.has(c.email.toLowerCase()));
     const contactsToUpdate = updateExisting ? contacts.filter(c => existingEmailSet.has(c.email.toLowerCase())) : [];
+
+    // Batch Tag IDs (from UI)
+    let batchTagIds = [];
+    if (req.body.batchTagIds) {
+      batchTagIds = String(req.body.batchTagIds).split(',').map(Number).filter(Boolean);
+    }
     
     // Map contacts to include category_id and distribution_id, and prepare tags/segments
     const processedContacts = newContacts.map(contact => {
@@ -434,7 +637,10 @@ exports.importFile = async (req, res) => {
       }
       
       // Store tag and segment IDs for later association
-      processed._tagIds = (contact._tags || []).map(tagName => tagMap[tagName]).filter(Boolean);
+      processed._tagIds = [...new Set([
+        ...((contact._tags || []).map(tagName => tagMap[tagName]).filter(Boolean)),
+        ...batchTagIds
+      ])];
       processed._segmentIds = (contact._segments || []).map(segmentName => segmentMap[segmentName]).filter(Boolean);
       
       // Remove temporary fields
@@ -474,14 +680,19 @@ exports.importFile = async (req, res) => {
         if (raw.statut) updates.statut = raw.statut;
         if (raw._category_name && categoryMap[raw._category_name]) updates.category_id = categoryMap[raw._category_name];
         if (raw._distribution_name && distributionMap[raw._distribution_name]) updates.distribution_id = distributionMap[raw._distribution_name];
+        
         await contact.update(updates);
-        // tags
-        const tagIds = (raw._tags || []).map(n => tagMap[n]).filter(Boolean);
-        if (tagIds.length) {
-          const tagInstances = await Tag.findAll({ where: { id: tagIds } });
-          await contact.addTags(tagInstances);
+        
+        // Handle tags for updated contacts too
+        const contactTagIds = [...new Set([
+          ...((raw._tags || []).map(tagName => tagMap[tagName]).filter(Boolean)),
+          ...batchTagIds
+        ])];
+        if (contactTagIds.length > 0) {
+          await contact.addTags(contactTagIds);
         }
-        updatedCount += 1;
+        
+        updatedCount++;
       }
     }
     
@@ -507,11 +718,17 @@ exports.importFile = async (req, res) => {
 // Export CSV (supports optional filters: search, categoryId, distributionId)
 exports.exportCsv = async (req, res) => {
   try {
-    const { search, categoryId, distributionId, tags, segmentId } = req.query;
+    const { search, categoryId, distributionId, tags, segmentIds } = req.query;
 
     const where = {};
-    if (categoryId) where.category_id = categoryId;
-    if (distributionId) where.distribution_id = distributionId;
+    if (categoryId) {
+      const list = Array.isArray(categoryId) ? categoryId : String(categoryId).split(',').filter(Boolean);
+      where.category_id = list.length > 1 ? { [Op.in]: list } : list[0];
+    }
+    if (distributionId) {
+      const list = Array.isArray(distributionId) ? distributionId : String(distributionId).split(',').filter(Boolean);
+      where.distribution_id = list.length > 1 ? { [Op.in]: list } : list[0];
+    }
     if (search && search.trim() !== '') {
       where[Op.or] = [
         { nom: { [Op.like]: `%${search}%` } },
@@ -561,13 +778,13 @@ exports.exportCsv = async (req, res) => {
         categoryId: categoryId || '',
         distributionId: distributionId || '',
         tags: tags || '',
-        segmentId: segmentId || ''
+        segmentIds: segmentIds || ''
       }
     };
     const metaLines = [
       `# Exported By,${meta.ExportedBy}`,
       `# Exported At,${meta.ExportedAt}`,
-      `# Filters,search=${meta.Filters.search};categoryId=${meta.Filters.categoryId};distributionId=${meta.Filters.distributionId};tags=${meta.Filters.tags};segmentId=${meta.Filters.segmentId}`,
+      `# Filters,search=${meta.Filters.search};categoryId=${meta.Filters.categoryId};distributionId=${meta.Filters.distributionId};tags=${meta.Filters.tags};segmentIds=${meta.Filters.segmentIds}`,
       `# Columns: Prenom, Nom, Email, Telephone, Sexe, Ville, Entreprise, Type, Statut, Categorie, Distribution, Tags, DateCreation`
     ].join('\n');
     
@@ -584,11 +801,17 @@ exports.exportCsv = async (req, res) => {
 // Export Excel avec feuille Meta et feuille Contacts formatée
 exports.exportExcel = async (req, res) => {
   try {
-    const { search, categoryId, distributionId, tags, segmentId } = req.query;
+    const { search, categoryId, distributionId, tags, segmentIds } = req.query;
 
     const where = {};
-    if (categoryId) where.category_id = categoryId;
-    if (distributionId) where.distribution_id = distributionId;
+    if (categoryId) {
+      const list = Array.isArray(categoryId) ? categoryId : String(categoryId).split(',').filter(Boolean);
+      where.category_id = list.length > 1 ? { [Op.in]: list } : list[0];
+    }
+    if (distributionId) {
+      const list = Array.isArray(distributionId) ? distributionId : String(distributionId).split(',').filter(Boolean);
+      where.distribution_id = list.length > 1 ? { [Op.in]: list } : list[0];
+    }
     if (search && search.trim() !== '') {
       where[Op.or] = [
         { nom: { [Op.like]: `%${search}%` } },
@@ -638,7 +861,7 @@ exports.exportExcel = async (req, res) => {
     const metaData = [
       ['Exported By', req.user?.email || 'inconnu'],
       ['Exported At', new Date().toISOString()],
-      ['Filters', `search=${search||''}; categoryId=${categoryId||''}; distributionId=${distributionId||''}; tags=${tags||''}; segmentId=${segmentId||''}`]
+      ['Filters', `search=${search||''}; categoryId=${categoryId||''}; distributionId=${distributionId||''}; tags=${tags||''}; segmentIds=${segmentIds||''}`]
     ];
     const wsMeta = XLSX.utils.aoa_to_sheet(metaData);
     XLSX.utils.book_append_sheet(wb, wsMeta, 'Meta');
@@ -666,14 +889,33 @@ exports.exportExcel = async (req, res) => {
 // Export template for import
 exports.exportTemplate = async (req, res) => {
   try {
-    // Create a template with both French and English column structures
-    const templateData = [
-      {
-        // French column names (preferred for your platform)
-        'Prénom': 'Jean',
-        'Nom': 'Dupont',
-        'Email': 'jean.dupont@example.com',
-        'Téléphone': '+33123456789',
+    const isMinimal = req.query.minimal === 'true';
+    
+    let templateData;
+    if (isMinimal) {
+      templateData = [
+        {
+          'Prénom': 'Jean',
+          'Nom': 'Dupont',
+          'Email': 'jean.dupont@example.com',
+          'Téléphone': '+33123456789'
+        },
+        {
+          'Prénom': 'Marie',
+          'Nom': 'Martin',
+          'Email': 'marie.martin@example.com',
+          'Téléphone': '+32456789012'
+        }
+      ];
+    } else {
+      // Create a full template with both French and English column structures
+      templateData = [
+        {
+          // French column names
+          'Prénom': 'Jean',
+          'Nom': 'Dupont',
+          'Email': 'jean.dupont@example.com',
+          'Téléphone': '+33123456789',
         'Sexe': 'Homme',
         'Statut': 'client',
         'Ville': 'Paris',
@@ -696,7 +938,8 @@ exports.exportTemplate = async (req, res) => {
         'distribution': 'Agence Belgique',
         'tags': 'Nouveau, Bruxelles'
       }
-    ];
+      ];
+    }
     
     const excelBuffer = generateExcel(templateData);
     res.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -706,3 +949,158 @@ exports.exportTemplate = async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 }; 
+
+// Bulk: generate tags for all contacts from their category and distribution
+exports.generateAutoTagsForAll = async (req, res) => {
+  try {
+    const pageSize = Math.min(Number(req.query.batchSize) || 500, 2000);
+    let page = 0;
+    let processed = 0;
+    // Loop by batches to avoid loading all at once
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      const contacts = await Contact.findAll({
+        include: [
+          { model: Category, as: 'category' },
+          { model: Distribution, as: 'distribution' },
+          { model: Tag, as: 'tags', through: { attributes: [] } }
+        ],
+        limit: pageSize,
+        offset: page * pageSize,
+        order: [['id','ASC']]
+      });
+      if (!contacts.length) break;
+      for (const contact of contacts) {
+        await ensureCategoryDistributionTags(contact);
+        processed += 1;
+      }
+      page += 1;
+    }
+    return res.json({ message: 'Auto-tags generation completed', processed });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+};
+
+/**
+ * GET /api/contacts/health/stats
+ * Returns breakdown of list hygiene issues
+ */
+exports.getHealthStats = async (req, res) => {
+  try {
+    const sequelize = Contact.sequelize;
+
+    // 1. Invalid Emails (basic syntax check)
+    // We'll use a standard regex for MySQL
+    const invalidCount = await Contact.count({
+      where: sequelize.literal("email NOT REGEXP '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}$'")
+    });
+
+    // 2. Bounced Emails (unique contacts with bounce/error status)
+    const bouncedCount = await EnvoiEmail.count({
+      distinct: true,
+      col: 'contact_id',
+      where: {
+        statut: { [Op.in]: ['bounce', 'erreur', 'spam'] }
+      }
+    });
+
+    // 3. Inactive Contacts (received emails but 0 opens in last 6 months)
+    const sixMonthsAgo = new Date();
+    sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+    const sixMonthsAgoStr = sixMonthsAgo.toISOString().slice(0, 19).replace('T', ' ');
+
+    const inactiveCount = await Contact.count({
+      where: {
+        id: {
+          [Op.in]: sequelize.literal(`(
+            SELECT contact_id FROM envoi_email 
+            GROUP BY contact_id 
+            HAVING SUM(CASE WHEN date_ouverture IS NOT NULL OR date_clic IS NOT NULL THEN 1 ELSE 0 END) = 0
+            AND MAX(date_envoi) < '${sixMonthsAgoStr}'
+          )`)
+        }
+      }
+    });
+
+    res.json({
+      invalid: invalidCount,
+      bounced: bouncedCount,
+      inactive: inactiveCount
+    });
+  } catch (err) {
+    console.error('[HealthStats] Error:', err);
+    res.status(500).json({ message: err.message });
+  }
+};
+
+/**
+ * POST /api/contacts/health/bulk-action
+ * category: 'invalid', 'bounced', 'inactive'
+ * action: 'disable', 'delete', 'tag'
+ */
+exports.bulkHealthAction = async (req, res) => {
+  try {
+    const { category, action, tagId } = req.body;
+    const sequelize = Contact.sequelize;
+    let contactIds = [];
+
+    if (category === 'invalid') {
+      const contacts = await Contact.findAll({
+        attributes: ['id'],
+        where: sequelize.literal("email NOT REGEXP '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}$'"),
+        raw: true
+      });
+      contactIds = contacts.map(c => c.id);
+    } else if (category === 'bounced') {
+      const envois = await EnvoiEmail.findAll({
+        attributes: [[sequelize.fn('DISTINCT', sequelize.col('contact_id')), 'contact_id']],
+        where: { statut: { [Op.in]: ['bounce', 'erreur', 'spam'] } },
+        raw: true
+      });
+      contactIds = envois.map(e => e.contact_id);
+    } else if (category === 'inactive') {
+      const sixMonthsAgo = new Date();
+      sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+      const sixMonthsAgoStr = sixMonthsAgo.toISOString().slice(0, 19).replace('T', ' ');
+      
+      const results = await sequelize.query(`
+        SELECT contact_id FROM envoi_email 
+        GROUP BY contact_id 
+        HAVING SUM(CASE WHEN date_ouverture IS NOT NULL OR date_clic IS NOT NULL THEN 1 ELSE 0 END) = 0
+        AND MAX(date_envoi) < '${sixMonthsAgoStr}'
+      `, { type: sequelize.QueryTypes.SELECT });
+      contactIds = results.map(r => r.contact_id);
+    }
+
+    if (!contactIds.length) {
+      return res.json({ message: 'No contacts found', processed: 0 });
+    }
+
+    let processed = 0;
+    if (action === 'disable') {
+      const [count] = await Contact.update({ actif: false }, { where: { id: { [Op.in]: contactIds } } });
+      processed = count;
+    } else if (action === 'delete') {
+      // Note: we don't handle force delete here to avoid accidental data loss 
+      // of linked models unless explicitly requested, but for cleaning invalid emails it's usually fine.
+      processed = await Contact.destroy({ where: { id: { [Op.in]: contactIds } } });
+    } else if (action === 'tag' && tagId) {
+      const tag = await Tag.findByPk(tagId);
+      if (tag) {
+        for (const id of contactIds) {
+          const c = await Contact.findByPk(id);
+          if (c) {
+            await c.addTag(tag);
+            processed++;
+          }
+        }
+      }
+    }
+
+    res.json({ message: 'Action completed', processed });
+  } catch (err) {
+    console.error('[BulkHealthAction] Error:', err);
+    res.status(500).json({ message: err.message });
+  }
+};

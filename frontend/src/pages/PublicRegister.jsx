@@ -1,11 +1,60 @@
 import React, { useState } from 'react';
-import { Box, Container, Paper, Stepper, Step, StepLabel, TextField, Button, Typography, MenuItem, Select, FormControl, InputLabel, Alert } from '@mui/material';
+import { 
+  Box, 
+  Container, 
+  Paper, 
+  TextField, 
+  Button, 
+  Typography, 
+  MenuItem, 
+  Select, 
+  FormControl, 
+  InputLabel, 
+  Alert,
+  IconButton
+} from '@mui/material';
+import LanguageIcon from '@mui/icons-material/Language';
 import api from '../api/axios';
 
-const steps = ['Identité', 'Coordonnées', 'Préférences'];
+const translations = {
+  en: {
+    title: 'Contact Registration',
+    subtitle: 'Please fill out the form',
+    firstName: 'First Name',
+    lastName: 'Last Name',
+    email: 'E-Mail',
+    phone: 'Phone',
+    gender: 'Gender',
+    genderNotSpecified: 'Not specified',
+    male: 'Male',
+    female: 'Female',
+    other: 'Other',
+    submit: 'Submit',
+    success: 'Registration successful! Thank you.',
+    error: 'An error occurred. Please try again.',
+    required: 'This field is required'
+  },
+  de: {
+    title: 'Kontakt Registrierung',
+    subtitle: 'Bitte füllen Sie das Formular aus',
+    firstName: 'Vorname',
+    lastName: 'Nachname',
+    email: 'E-Mail',
+    phone: 'Telefon',
+    gender: 'Geschlecht',
+    genderNotSpecified: 'Nicht angegeben',
+    male: 'Männlich',
+    female: 'Weiblich',
+    other: 'Andere',
+    submit: 'Absenden',
+    success: 'Registrierung erfolgreich! Vielen Dank.',
+    error: 'Ein Fehler ist aufgetreten. Bitte versuchen Sie es erneut.',
+    required: 'Dieses Feld ist erforderlich'
+  }
+};
 
 export default function PublicRegister() {
-  const [activeStep, setActiveStep] = useState(0);
+  const [language, setLanguage] = useState('de'); // Default to German
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -15,18 +64,22 @@ export default function PublicRegister() {
     email: '',
     telephone: '',
     sexe: '',
-    nationalite: '',
-    type_client: '',
-    entreprise: '',
   });
+
+  const t = translations[language];
 
   const handleChange = (e) => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
 
-  const next = () => setActiveStep(s => Math.min(s + 1, steps.length - 1));
-  const back = () => setActiveStep(s => Math.max(s - 1, 0));
+  const toggleLanguage = () => {
+    setLanguage(language === 'en' ? 'de' : 'en');
+  };
 
-  const handleSubmit = async () => {
-    setError(''); setSuccess(''); setLoading(true);
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError(''); 
+    setSuccess(''); 
+    setLoading(true);
+    
     try {
       await api.post('/contacts/public', {
         prenom: form.prenom,
@@ -34,75 +87,151 @@ export default function PublicRegister() {
         email: form.email,
         telephone: form.telephone,
         sexe: form.sexe,
-        nationalite: form.nationalite,
-        type_client: form.type_client,
-        entreprise: form.type_client === 'entreprise' ? form.entreprise : '',
         actif: true
       });
-      setSuccess('Inscription réussie ! Merci.');
-      setActiveStep(steps.length - 1);
+      setSuccess(t.success);
+      // Reset form
+      setForm({
+        prenom: '',
+        nom: '',
+        email: '',
+        telephone: '',
+        sexe: '',
+      });
     } catch (e) {
-      setError(e.message);
+      setError(e?.response?.data?.message || t.error);
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <Container maxWidth="sm" sx={{ py: 6 }}>
-      <Paper elevation={3} sx={{ p: 3, borderRadius: 3 }}>
-        <Typography variant="h5" gutterBottom>Inscription Contact</Typography>
-        <Stepper activeStep={activeStep} sx={{ mb: 3 }}>
-          {steps.map(label => <Step key={label}><StepLabel>{label}</StepLabel></Step>)}
-        </Stepper>
-        {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-        {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
-        {activeStep === 0 && (
-          <Box>
-            <TextField fullWidth label="Prénom" name="prenom" value={form.prenom} onChange={handleChange} margin="normal" required />
-            <TextField fullWidth label="Nom" name="nom" value={form.nom} onChange={handleChange} margin="normal" required />
+    <Box
+      sx={{
+        minHeight: '100vh',
+        background: 'linear-gradient(135deg, #1976d2 0%, #1565c0 100%)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        py: 4,
+        px: 2
+      }}
+    >
+      <Container maxWidth="sm">
+        <Paper 
+          elevation={8} 
+          sx={{ 
+            p: 4, 
+            borderRadius: 3,
+            position: 'relative'
+          }}
+        >
+          {/* Language Selector */}
+          <Box sx={{ position: 'absolute', top: 16, right: 16 }}>
+            <IconButton 
+              onClick={toggleLanguage}
+              sx={{ 
+                color: '#1976d2',
+                '&:hover': { bgcolor: 'rgba(25, 118, 210, 0.08)' }
+              }}
+              aria-label="Change language"
+            >
+              <LanguageIcon />
+            </IconButton>
+          </Box>
+
+          <Typography 
+            variant="h4" 
+            gutterBottom 
+            sx={{ 
+              color: '#1976d2',
+              fontWeight: 600,
+              mb: 1
+            }}
+          >
+            {t.title}
+          </Typography>
+          <Typography 
+            variant="body2" 
+            color="text.secondary" 
+            sx={{ mb: 3 }}
+          >
+            {t.subtitle}
+          </Typography>
+
+          {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+          {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
+
+          <form onSubmit={handleSubmit}>
+            <TextField 
+              fullWidth 
+              label={t.firstName} 
+              name="prenom" 
+              value={form.prenom} 
+              onChange={handleChange} 
+              margin="normal" 
+              required 
+            />
+            <TextField 
+              fullWidth 
+              label={t.lastName} 
+              name="nom" 
+              value={form.nom} 
+              onChange={handleChange} 
+              margin="normal" 
+              required 
+            />
+            <TextField 
+              fullWidth 
+              label={t.email} 
+              type="email" 
+              name="email" 
+              value={form.email} 
+              onChange={handleChange} 
+              margin="normal" 
+              required 
+            />
+            <TextField 
+              fullWidth 
+              label={t.phone} 
+              name="telephone" 
+              value={form.telephone} 
+              onChange={handleChange} 
+              margin="normal" 
+            />
             <FormControl fullWidth margin="normal">
-              <InputLabel>Sexe</InputLabel>
-              <Select label="Sexe" name="sexe" value={form.sexe} onChange={handleChange}>
-                <MenuItem value="">Non précisé</MenuItem>
-                <MenuItem value="Homme">Homme</MenuItem>
-                <MenuItem value="Femme">Femme</MenuItem>
-                <MenuItem value="Autre">Autre</MenuItem>
+              <InputLabel>{t.gender}</InputLabel>
+              <Select 
+                label={t.gender} 
+                name="sexe" 
+                value={form.sexe} 
+                onChange={handleChange}
+              >
+                <MenuItem value="">{t.genderNotSpecified}</MenuItem>
+                <MenuItem value="Homme">{t.male}</MenuItem>
+                <MenuItem value="Femme">{t.female}</MenuItem>
+                <MenuItem value="Autre">{t.other}</MenuItem>
               </Select>
             </FormControl>
-          </Box>
-        )}
-        {activeStep === 1 && (
-          <Box>
-            <TextField fullWidth label="Email" type="email" name="email" value={form.email} onChange={handleChange} margin="normal" required />
-            <TextField fullWidth label="Téléphone" name="telephone" value={form.telephone} onChange={handleChange} margin="normal" />
-            <TextField fullWidth label="Nationalité" name="nationalite" value={form.nationalite} onChange={handleChange} margin="normal" />
-          </Box>
-        )}
-        {activeStep === 2 && (
-          <Box>
-            <FormControl fullWidth margin="normal">
-              <InputLabel>Type de client</InputLabel>
-              <Select label="Type de client" name="type_client" value={form.type_client} onChange={handleChange}>
-                <MenuItem value="">Non précisé</MenuItem>
-                <MenuItem value="membre">Membre</MenuItem>
-                <MenuItem value="entreprise">Entreprise</MenuItem>
-              </Select>
-            </FormControl>
-            {form.type_client === 'entreprise' && (
-              <TextField fullWidth label="Entreprise" name="entreprise" value={form.entreprise} onChange={handleChange} margin="normal" />
-            )}
-          </Box>
-        )}
-        <Box display="flex" justifyContent="space-between" mt={2}>
-          <Button disabled={activeStep === 0 || loading} onClick={back}>Précédent</Button>
-          {activeStep < steps.length - 1 ? (
-            <Button variant="contained" onClick={next} disabled={loading || (activeStep === 0 && (!form.prenom.trim() || !form.nom.trim())) || (activeStep === 1 && !form.email.trim())}>Suivant</Button>
-          ) : (
-            <Button variant="contained" onClick={handleSubmit} disabled={loading || !form.email.trim()}>Envoyer</Button>
-          )}
-        </Box>
-      </Paper>
-    </Container>
+
+            <Button 
+              type="submit"
+              variant="contained" 
+              fullWidth
+              size="large"
+              disabled={loading || !form.prenom.trim() || !form.nom.trim() || !form.email.trim()}
+              sx={{ 
+                mt: 3,
+                py: 1.5,
+                fontSize: '1.1rem',
+                fontWeight: 600
+              }}
+            >
+              {loading ? '...' : t.submit}
+            </Button>
+          </form>
+        </Paper>
+      </Container>
+    </Box>
   );
 }
